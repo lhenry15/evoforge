@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from evoforge.core.types import DataFormat
+from evoforge.core.types import DataFormat, Message
 
 
 class TrainingExample(BaseModel):
@@ -17,6 +17,9 @@ class TrainingExample(BaseModel):
     capability: str
     instruction: str              # user message(s)
     ideal_response: str           # what the agent should say/do
+    messages: list[Message] = Field(default_factory=list)
+    chosen: Optional[str] = None
+    rejected: Optional[str] = None
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     format: DataFormat = DataFormat.SFT
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -73,13 +76,50 @@ class DataFactory:
         """
         formatted = []
         for ex in examples:
-            messages = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            messages.append({"role": "user", "content": ex.instruction})
+            if ex.format == DataFormat.DPO:
+                prompt: str | list[dict[str, Any]]
+                if ex.messages:
+                    prompt = [
+                        message.model_dump(exclude_none=True)
+                        for message in ex.messages
+                    ]
+                    if system_prompt and not any(
+                        message.get("role") == "system" for message in prompt
+                    ):
+                        prompt.insert(
+                            0,
+                            {"role": "system", "content": system_prompt},
+                        )
+                else:
+                    prompt = ex.instruction
+                formatted.append(
+                    {
+                        "prompt": prompt,
+                        "chosen": ex.chosen or ex.ideal_response,
+                        "rejected": ex.rejected or "",
+                    }
+                )
+                continue
 
-            # If tool calls exist, format as assistant tool-calling turn
-            if ex.tool_calls:
+            messages = [
+                message.model_dump(exclude_none=True)
+                for message in ex.messages
+            ]
+            if not messages:
+                messages.append({"role": "user", "content": ex.instruction})
+            if system_prompt and not any(
+                message.get("role") == "system" for message in messages
+            ):
+                messages.insert(
+                    0,
+                    {"role": "system", "content": system_prompt},
+                )
+
+            messages_include_tool_calls = any(
+                message.get("tool_calls") for message in messages
+            )
+            # Legacy examples may carry tool calls separately from messages.
+            if ex.tool_calls and not messages_include_tool_calls:
                 # First: assistant decides to call tools
                 tool_call_text = json.dumps(ex.tool_calls, indent=2)
                 messages.append({

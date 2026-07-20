@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from evoforge.core.types import DataFormat
+from evoforge.core.types import DataFormat, Message
 from evoforge.factory.data_factory import TrainingExample
 from evoforge.trace.schema import FailureMode, TraceLineage
 
@@ -59,6 +59,7 @@ class SyntheticExample(BaseModel):
     format: SynthFormat = SynthFormat.SFT
 
     instruction: str
+    messages: list[Message] = Field(default_factory=list)
     ideal_response: str = ""          # SFT / tool_trace
     chosen: Optional[str] = None      # DPO positive
     rejected: Optional[str] = None    # DPO negative (often a *real* failing response)
@@ -81,6 +82,9 @@ class SyntheticExample(BaseModel):
             capability=self.capability or "",
             instruction=self.instruction,
             ideal_response=response,
+            messages=list(self.messages),
+            chosen=self.chosen,
+            rejected=self.rejected,
             tool_calls=self.tool_calls,
             format=fmt,
             metadata={

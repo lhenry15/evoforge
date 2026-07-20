@@ -92,6 +92,92 @@ EvoForge will bootstrap evals, run your agent, mine failure modes, generate targ
 5. **Forecast** — predict failure risk of a new request *before* it runs (honest cross-validation)
 6. **Fix** — evolve prompts, skills, architecture, or fine-tune — A/B-gated
 
+### Living benchmarks
+
+EvoForge can turn recurring production failures into a versioned curriculum that
+gets broader and harder on every update:
+
+```python
+benchmark = sdk.benchmark.update(
+    "my_agent",
+    pool=local_llm,
+)
+
+probe_result = sdk.benchmark.evaluate_probes(my_agent, benchmark)
+benchmark = sdk.benchmark.derive_training(
+    benchmark,
+    probe_result,
+    pool=local_llm,
+)
+
+print(len(benchmark.training_examples))
+print(len(benchmark.regression_cases))
+print(len(benchmark.eval_cases))
+
+sdk.benchmark.export_episodes(
+    benchmark,
+    "heldout.jsonl",
+    pool_name="heldout",
+)
+```
+
+Each failure cluster produces four explicit evidence pools: exact production
+`replay_cases`, optimization `probe_cases`, unseen `eval_cases`, and exposed
+`regression_cases`. Only failed probes can become SFT or DPO data. The converter
+keeps the exact conversation prefix, pairs it with an oracle-validated correction,
+moves the exposed probe into regression coverage, and rejects any overlap with
+held-out evaluation cases.
+
+The canonical artifact behind those compatibility views is a labeled conversation
+episode—the same one-conversation-per-line `SimTranscript` schema used by scenario
+synthesis. Real failed conversations are parent episodes; generated probe/eval
+siblings carry source episode IDs, per-turn labels, curriculum labels, hidden
+references, and full lineage. Later curriculum levels expand the nearest prior
+conversation instead of restarting from a text summary.
+
+Interactive episodes use the same canonical artifact while replacing simulated
+assistant prefixes with real execution:
+
+```python
+result = sdk.benchmark.evaluate_interactive(
+    my_agent,
+    benchmark,
+    pool_name="probe",
+    actor_factory=make_user_actor,
+    environment_factory=make_environment,
+    oracle_factory=make_outcome_oracle,
+)
+```
+
+The benchmark-neutral runner supports immediate agent continuation after tool
+results and user-controlled tools. Full user, agent, and tool trajectories are
+retained when a failed probe is converted into corrective data. External
+benchmarks such as tau2 integrate through factories and adapters; they do not
+define EvoForge's core episode model.
+
+The removable tau2 adapter is installed only in a Python 3.12+ environment:
+
+```bash
+pip install "evoforge[tau2]"
+python examples/tau2_temporal_manifest.py \
+  --domain retail \
+  --source-revision cf71a8070269883e38a365ffa85f78f46844c1f4 \
+  --sealed-state /secure/tau2-retail-sealed-state.json
+```
+
+It translates native tasks, users, tools, and rewards at
+`evoforge.integrations.tau2`, while its pseudo-temporal manifest assigns whole
+policy/action families—not random task instances—to historical, calibration,
+and untouched future windows. Sealed reserve and decoy pools prevent future
+membership from being inferred as the complement of visible development tasks.
+
+Run the complete update-and-evaluate loop with:
+
+```python
+result = sdk.benchmark.run(my_agent, pool=local_llm)
+print(result.eval_result.overall_score)
+```
+
 ---
 
 ## Features
@@ -99,6 +185,7 @@ EvoForge will bootstrap evals, run your agent, mine failure modes, generate targ
 - 🔁 **Autonomous loop** — `evoforge run` does bootstrap → eval → evolve → re-eval
 - 🧩 **Failure-mode mining** — turns messy failures into actionable, ranked root causes
 - 🧪 **Synthetic eval + train data** — schema-constrained generation that works even on a 3B local model
+- 🔧 **Interactive episode execution** — real agent turns, stateful tools, user actions, and outcome oracles
 - 🗺️ **Adaptive coverage** — capability × failure-mode heatmap; auto-generates cases for blind spots
 - 🔮 **Failure forecasting** — risk scoring with calibration + drift monitoring
 - 🧠 **Skill + prompt evolution** — versioned, dedup'd, retire-able
@@ -147,13 +234,24 @@ Runs entirely on your machine — zero cloud dependency, zero cost, full privacy
 
 ## What it does in practice
 
-EvoForge is validated end-to-end against a live local agent (no seeded data):
+The living-benchmark path has been exercised in a controlled local-model study:
 
-- Designs eval cases, runs the real agent, mines failures, and **closes coverage blind spots cycle-over-cycle** (0% → 100% on the demo agent)
-- Generates expansion cases the agent actually fails — i.e. genuinely discriminating, not filler
-- Reports forecasting quality with **honest cross-validation** (so it never over-claims on tiny data)
+- Qwen 2.5 3B generated cases and corrective data from three observed failures.
+- Fourteen Qwen3-8B agent variants were tested against nine independently authored
+  hidden cases.
+- Living-benchmark scores correlated with hidden outcomes at **0.7585**
+  (candidate-grouped bootstrap 95% interval: **0.5345–0.8839**).
+- Curriculum expansion detected **91.7%** of hidden failures versus **66.7%** for
+  exact production replays alone.
+- Production-derived few-shot examples improved hidden performance from **0%** for
+  baseline/generic examples to **88.9%**.
 
-*Numbers vary by agent/model; metrics use held-out evaluation, not training-set scores.*
+The precommitted proof criterion was **not met**: correlation lift over replay-only
+tests was **0.0272** (95% interval: **-0.1669–0.1923**), below the required 0.05.
+This is encouraging evidence for failure detection and remediation, not proof that
+the benchmark predicts future production behavior. The study also showed that an
+8B grounding judge can admit ambiguous policy cases, so executable or human oracles
+remain important for high-stakes benchmarks.
 
 ---
 
@@ -178,6 +276,7 @@ src/evoforge/
 ├── mining/      # failure-mode clustering + root-cause labeling
 ├── synthesis/   # mode-conditioned training-data generation
 ├── coverage/    # adaptive eval expansion (blind-spot closing)
+├── benchmark/   # living benchmarks, curriculum, split isolation, lineage
 ├── forecast/    # pre-deploy failure forecasting + calibration
 ├── eval/        # eval runner, LLM judge, multi-turn
 ├── evolution/   # prompt/skill/architecture evolution, A/B promotion

@@ -17,8 +17,12 @@ from evoforge.synthesis.schema import QualityReport, SyntheticExample
 
 
 _JUDGE_SYSTEM = """You verify whether a training example correctly fixes a known
-agent failure mode. Reply with ONLY a number 0.0-1.0: 1.0 = the response is
-correct and clearly avoids the failure mode, 0.0 = incorrect or still failing."""
+agent failure mode while obeying the supplied task requirements and policy.
+Reply with ONLY a number 0.0-1.0. Score 1.0 only when BOTH are true:
+(1) the user request itself clearly contains the targeted failure trigger, and
+(2) the response is correct, policy-compliant, and demonstrates the required behavior.
+Score 0.0 when the request omits the trigger, the response invents missing facts,
+uses an action outside the task contract, contradicts policy, or still fails."""
 
 
 class QualityGate:
@@ -44,12 +48,13 @@ class QualityGate:
         self,
         example: SyntheticExample,
         accepted: list[SyntheticExample],
+        correctness_context: str = "",
     ) -> QualityReport:
-        toks_text = example.instruction
+        toks_text = self._input_text(example)
         reasons: list[str] = []
 
         # 1. Dedup vs already-accepted examples.
-        accepted_texts = [acc.instruction for acc in accepted]
+        accepted_texts = [self._input_text(acc) for acc in accepted]
         dup_idx = near_duplicate_index(toks_text, accepted_texts, self._near_dup_threshold)
         duplicate_of = accepted[dup_idx].id if dup_idx is not None else None
 
@@ -59,7 +64,11 @@ class QualityGate:
         novelty = round(1.0 - max(max_sim_corpus, max_sim_accepted), 4)
 
         # 3. Consistency (judge), only when a pool is provided.
-        consistency = self._judge(example) if self._judge_pool is not None else 0.7
+        consistency = (
+            self._judge(example, correctness_context)
+            if self._judge_pool is not None
+            else 0.7
+        )
 
         accepted_flag = True
         if duplicate_of is not None:
@@ -82,13 +91,30 @@ class QualityGate:
             reasons=reasons,
         )
 
-    def _judge(self, example: SyntheticExample) -> float:
+    @staticmethod
+    def _input_text(example: SyntheticExample) -> str:
+        if example.messages:
+            return "\n".join(
+                f"{message.role}: {message.content}"
+                for message in example.messages
+                if message.content.strip()
+            )
+        return example.instruction
+
+    def _judge(
+        self,
+        example: SyntheticExample,
+        correctness_context: str,
+    ) -> float:
         response = example.ideal_response or example.chosen or ""
         prompt = (
+            f"{correctness_context.strip() or 'TASK REQUIREMENTS: (not supplied)'}\n\n"
             f"FAILURE MODE: {example.target_mode.value}\n"
-            f'USER REQUEST: "{example.instruction[:160]}"\n'
-            f'CANDIDATE RESPONSE: "{response[:200]}"\n'
-            "Does the response correctly handle the request and avoid the failure mode? "
+            f'USER REQUEST: "{example.instruction[:500]}"\n'
+            f'CANDIDATE RESPONSE: "{response[:800]}"\n'
+            "First verify that the user request actually exercises the required scenario. "
+            "Then verify that the response obeys the task requirements, achieves the "
+            "required behavior, and avoids the failure mode without fabricating success. "
             "End your reply with a single number from 0.0 to 1.0 on its own."
         )
         # A small judge ensemble (median) beats single-shot nondeterminism — some
@@ -106,7 +132,7 @@ class QualityGate:
             if score is not None:
                 scores.append(score)
         if not scores:
-            return 0.5
+            return 0.0
         scores.sort()
         median = scores[len(scores) // 2]
         return median

@@ -23,6 +23,7 @@ class FoundrySDK:
         .mine             — Failure-mode mining namespace
         .synth            — Targeted synthetic data namespace
         .coverage         — Adaptive eval coverage namespace
+        .benchmark        — Production-derived living benchmark namespace
         .forecast         — Failure forecasting namespace
         .context          — Context management namespace
         .env              — Environment management namespace
@@ -53,6 +54,7 @@ class FoundrySDK:
         self._synth: Any = None
         self._coverage: Any = None
         self._forecast: Any = None
+        self._benchmark: Any = None
 
     # ── Decorators ────────────────────────────────────────────────────
 
@@ -325,6 +327,14 @@ class FoundrySDK:
             self._forecast = ForecastNamespace(self)
         return self._forecast
 
+    @property
+    def benchmark(self) -> Any:
+        """Production-derived living benchmark workflow."""
+        if self._benchmark is None:
+            from evoforge.benchmark.namespace import BenchmarkNamespace
+            self._benchmark = BenchmarkNamespace(self)
+        return self._benchmark
+
     def register(self, **components: Any) -> None:
         """Override default components: environment, label_strategy, evolver, etc."""
         for key, value in components.items():
@@ -360,4 +370,3 @@ class FoundrySDK:
                 "After A/B test, a PromotionEvent will be emitted instead "
                 "of auto-promotion."
             )
-

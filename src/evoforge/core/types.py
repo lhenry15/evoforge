@@ -81,6 +81,7 @@ class ToolCall(BaseModel):
     tool_name: str
     arguments: dict[str, Any]
     call_id: str
+    requestor: Optional[str] = None
 
 
 class ToolResult(BaseModel):

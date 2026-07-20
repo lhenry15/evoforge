@@ -42,15 +42,15 @@ _SFT_SCHEMA = {
 
 _SFT_SYSTEM = """You generate corrective training examples for an AI agent that
 keeps failing in a specific way. Each example must demonstrate the CORRECT behavior
-for the described failure mode.
+for the described failure mode while following the task specification, system prompt,
+goal, and hardening conditions exactly.
 
 The "ideal_response" is the model answer the agent SHOULD produce. It must fully
-RESOLVE the user's request — it is the corrected end-state, not a narration of the
-failure. Specifically:
-  * Do the right thing the failure mode demands (e.g. for a fragile tool: retry,
-    then CONFIRM the successful result with concrete details).
-  * Do NOT merely say the tool errored or that you are "trying"/"not giving up"
-    with no resolution — end by actually completing the task successfully.
+SATISFY the required correct behavior — it is the corrected end-state, not a
+narration of the failure. A correct end-state may complete the request, ask for
+missing information, refuse an invalid request, retry safely, or escalate when policy
+requires it. Never invent a successful result or bypass a policy merely to appear
+helpful.
 Make instructions diverse and realistic."""
 
 _DPO_SYSTEM = """You are correcting a specific agent failure. Given the user
@@ -77,8 +77,9 @@ class ModeConditionedGenerator:
         system_prompt: str,
         n: int,
         fmt: SynthFormat,
+        seed: Seed | None = None,
     ) -> list[SyntheticExample]:
-        seed = Seed.from_failure_cluster(cluster, complexity=self._complexity)
+        seed = seed or Seed.from_failure_cluster(cluster, complexity=self._complexity)
         if fmt == SynthFormat.DPO:
             return self._generate_dpo(cluster, seed, n)
         return self._generate_sft(cluster, seed, task_spec, tools, system_prompt, n, fmt)
@@ -112,8 +113,9 @@ class ModeConditionedGenerator:
             f"HARDENING CONDITIONS: {conditions}\n"
             f"REAL FAILURES:\n{examples_text or '(none)'}\n\n"
             f"Generate {n} corrective examples that teach the agent to avoid this failure. "
-            "For each, the ideal_response must fully RESOLVE the request (the corrected "
-            "end-state that completes the task successfully), not narrate the error."
+            "For each, the ideal_response must satisfy the stated goal and policy. "
+            "Clarification, refusal, retry, or escalation are correct when required; "
+            "never fabricate completion merely to produce a successful-looking answer."
         )
         raw = generate_structured(
             self._pool, prompt, _SFT_SCHEMA, system=_SFT_SYSTEM,

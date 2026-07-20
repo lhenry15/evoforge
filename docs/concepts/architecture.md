@@ -103,6 +103,220 @@ Phase 3: EVOLVE     targeted data gen · eval expansion · fine-tune
 Phase 4: REPORT     what changed · why · confidence · next cycle ETA
 ```
 
+### Living Benchmark Curriculum
+
+Production failures are never treated as a one-time test result. EvoForge groups
+them into stable failure modes and advances each mode through a versioned
+curriculum:
+
+```
+real failed labeled conversation
+    ├── replay: exact known incident + observed failed agent turn
+    ├── probe branch: optimization descendants eligible for correction
+    │       └── regression: exposed failed probe + accepted correction label
+    └── eval branch: unseen descendants used only as held-out evidence
+```
+
+Probe and eval siblings advance through new wording, constraints, multi-turn
+behavior, tool failures, adversarial pressure, and boundary conditions. The real
+failed response remains labeled on its parent episode so the synthesis engine can
+preserve the root cause, while child generation is instructed to change surface
+details rather than copy the incident. Training data is never generated
+independently: only a real failed probe can be converted into SFT or DPO using its
+exact conversation prefix and failed response.
+
+Every pool is stored canonically as a labeled `SimTranscript`, compatible with the
+JSONL emitted by `ScenarioSynthesizer`. `EvalCase` is now a derived runtime view:
+the hidden synthetic reference or observed failed response stays in the episode,
+while only the configured conversation prefix is sent to the agent. Execution
+appends the real agent turn and attaches deterministic score/pass/fail labels.
+
+Curriculum lineage is recursive and split-safe. Level 1 probe/eval siblings descend
+from the real replay episode. Later held-out levels descend from prior held-out
+episodes, while later optimization levels descend from probes or corrected
+regressions. This allows the synthesis engine to make a concrete failed
+conversation progressively harder without crossing evidence pools.
+
+```python
+version = sdk.benchmark.update("my_agent", pool=pool)
+probe_result = sdk.benchmark.evaluate_probes(my_agent, version)
+version = sdk.benchmark.derive_training(
+    version,
+    probe_result,
+    pool=pool,
+    response_validator=validate_response,
+    correction_provider=canonical_correction,
+)
+result = sdk.benchmark.evaluate(my_agent, version, judge_pool=pool)
+sdk.benchmark.export_episodes(
+    version,
+    "regressions.jsonl",
+    pool_name="regression",
+)
+```
+
+Each persisted version is an immutable snapshot containing its source traces,
+failure signatures, four evidence pools, accepted failed-episode corrections,
+parent version, and contamination report. Exposed probes move to regression
+coverage and never remain in the held-out pool.
+
+### Interactive Episode Execution
+
+Interactive execution is benchmark-neutral and depends on five small seams:
+
+```
+ScenarioPlan
+    + EpisodeActor
+    + EpisodeEnvironment
+    + real agent
+    + OutcomeOracle
+        ↓
+InteractiveEpisodeRunner
+        ↓
+canonical SimTranscript
+```
+
+The actor generates user-side behavior and may call user-controlled tools. The
+real agent is invoked on every assistant turn. Agent tool calls execute against
+the environment, and their results are returned immediately to the agent
+without requiring an artificial user turn. The oracle evaluates the observable
+trajectory and world state and decides when the episode is terminal.
+
+Executed transcripts replace the generated prefix when a result is attached to
+a `BenchmarkEpisode`. Consequently, failed-probe correction sees the exact
+conversation and tool history before the final failed response. Static
+`EvalCase` evaluation remains available as a compatibility path.
+
+External suites are adapters over these seams. The optional
+`evoforge.integrations.tau2` package maps native tasks, users, tools, and rewards
+into `ScenarioPlan`, `EpisodeActor`, `EpisodeEnvironment`, and `OutcomeOracle`.
+It is dynamically imported because tau2 requires Python 3.12 while EvoForge core
+supports Python 3.10. Removing the integration package leaves canonical schemas,
+benchmark generation, and interactive execution unchanged.
+
+Tau2 user-controlled tools preserve native dual-control behavior: their results
+return to the user simulator before the agent is invoked. Assistant tool results
+still return immediately to the agent. Requestor attribution is carried by the
+generic `ToolCall` model rather than a benchmark-specific type.
+
+Pseudo-temporal validation is family-isolated. EvoForge derives a stable family
+from policy text and target workflow semantics while excluding incidental lookup
+steps and task-specific assertions, then assigns complete families to historical,
+calibration, future, sealed reserve, or sealed decoy pools. Reserve and decoy
+together prevent future or reserve membership from being recovered by
+subtraction. Official tau2 split membership remains attached as provenance, but
+never overrides the no-family-overlap rule. Blind task IDs and family metadata
+are keyed commitments until the explicit reveal step.
+
+### Capability Frontier
+
+`CapabilityFrontier` turns a benchmark pool into a graph where nodes are
+executable episodes and edges are controlled curriculum or lineage mutations.
+Repeated rollouts estimate three distinct signals:
+
+- failure risk: posterior probability that the scenario fails
+- behavioral uncertainty: disagreement in outcomes, semantic actions, tool paths,
+  and failure modes
+- epistemic uncertainty: uncertainty caused by limited rollout support
+
+Local sensitivity is measured only across matched `source_key` mutations and is
+shrunk when either endpoint has little rollout support. Frontier acquisition can
+then combine calibrated failure risk, frontier uncertainty, severity, missing
+coverage, and execution cost without treating uncertainty as equivalent to risk.
+
+```python
+graph = sdk.benchmark.frontier(version, pool_name="heldout")
+analysis = sdk.benchmark.analyze_frontier(
+    version,
+    repeated_eval_runs,
+    pool_name="heldout",
+)
+ranked = graph.rank_acquisitions(analysis)
+```
+
+Expansion compares the same weighted target nodes before and after remediation,
+requires equal rollout support, and reports success-mass gain, fixed scenarios,
+regressions, and uncertainty reduction. The controlled refund, flight, and
+code-review study is a mechanism check with known synthetic risk landscapes; it
+does not replace confirmatory execution on real agents or external benchmarks.
+
+### Resumable Confirmatory Execution
+
+Long experiments are split into independent subprocess units rather than one
+monolithic job. `ExperimentManifest` freezes unit order, commands, timeouts,
+retry budgets, resolved executables, the effective-environment fingerprint, and
+the runner configuration/source digest. A changed protocol or execution
+environment cannot silently resume into an existing output directory.
+
+```python
+from evoforge.benchmark import ExperimentManifest, ExperimentUnit
+
+manifest = ExperimentManifest(
+    experiment_id="refund-qwen-confirmatory-v1",
+    units=[
+        ExperimentUnit(
+            unit_id="scenario-017-seed-04",
+            argv=["python", "run_refund_case.py", "--scenario", "17", "--seed", "4"],
+            timeout_seconds=900,
+            max_retries=1,
+        )
+    ],
+)
+summary = sdk.benchmark.run_resumable(
+    manifest,
+    output_dir="runs/refund-qwen-confirmatory-v1",
+    max_workers=4,
+)
+```
+
+Each JSON-producing unit must write exactly one JSON document to stdout. Stdout
+and stderr are streamed to capped per-attempt logs; oversized, malformed, or
+non-UTF-8 output becomes an explicit failed attempt. Atomic unit results include
+attempt history and log hashes, and are integrity-checked before reuse.
+`results.jsonl` is rebuilt deterministically from verified unit artifacts.
+
+The runner uses a kernel advisory lock, durable in-progress journals, a launch
+handshake, process-session cleanup, bounded timeouts, and periodic heartbeats.
+After a runner crash, a recorded live process group is terminated and the
+attempt is marked interrupted before retry. Commands receive
+`EVOFORGE_EXPERIMENT_ID`, `EVOFORGE_MANIFEST_DIGEST`, `EVOFORGE_UNIT_ID`,
+`EVOFORGE_ATTEMPT`, and `EVOFORGE_ATTEMPT_ID` for audit and idempotency.
+Explicitly detached descendants that escape the process session but retain
+output pipes cause the attempt to fail instead of hanging the run.
+
+### Living Benchmark Validation
+
+`sdk.benchmark.validate(...)` compares benchmark scores with an independently
+scored holdout. It reports:
+
+- rank correlation and candidate-grouped bootstrap intervals
+- replay-only correlation and paired correlation lift
+- binary agreement and Cohen's kappa
+- hidden-failure recall
+- mean absolute error
+
+Lift is computed only over observations that have both living-benchmark and replay
+scores, so both correlations use the same population.
+
+Generated eval cases pass three independent critical gates before entering a
+snapshot:
+
+1. the case exercises the source root cause
+2. all task and system-policy prerequisites are present
+3. the requested curriculum variation is actually satisfied
+
+Grounding and quality verdicts fail closed when a judge does not return verifiable
+output. High-stakes cases can supply executable case validators, response
+validators, and canonical correction providers instead of trusting semantic
+judgment alone.
+
+In the controlled Run 5 Qwen study, the unified benchmark passed all
+precommitted criterion-validity thresholds with complete target coverage: rank
+correlation `0.9305`, failure recall `0.9167`, and correlation lift over replay
+`0.1945`. Five oracle-valid corrections derived from failed probes raised hidden
+few-shot performance from `0%` to `100%`. This is still not a temporal customer
+study, so the result does not establish prediction on future production traffic.
+
 ---
 
 ## Data Artifacts

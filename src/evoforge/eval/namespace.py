@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import inspect
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,9 @@ Reply with ONLY a JSON object: {"score": <float 0.0-1.0>, "reasoning": "<one sen
 Be strict: 1.0 = perfect, 0.0 = completely wrong/irrelevant."""
 
 _LLM_JUDGE_PROMPT = """Task context: {task_spec}
+
+Conversation presented to the agent:
+{conversation}
 
 Expected answer / rubric:
 {expected}
@@ -49,27 +53,89 @@ class EvalNamespace:
 
     def run(
         self,
-        agent: Callable,
+        agent: Callable[..., Any],
         cases: list[EvalCase],
         parallelism: int = 4,
+        judge_pool: Any = None,
     ) -> EvalRunResult:
         """Run eval cases against agent."""
         with ThreadPoolExecutor(max_workers=parallelism) as pool:
-            results = list(pool.map(lambda c: self._eval_case(agent, c), cases))
+            results = list(
+                pool.map(
+                    lambda c: self._eval_case(agent, c, judge_pool=judge_pool),
+                    cases,
+                )
+            )
 
         return self._aggregate(agent.__name__, results)
 
-    def run_multi_turn(self, agent: Callable, scenarios: list[Any]) -> EvalRunResult:
+    def run_multi_turn(
+        self,
+        agent: Callable[..., Any],
+        scenarios: list[Any],
+    ) -> EvalRunResult:
         """Run multi-turn eval scenarios."""
         from evoforge.eval.multi_turn import UserSimulator
         sim = UserSimulator()
         return sim.run_scenarios(agent=agent, scenarios=scenarios)
 
+    def run_interactive(
+        self,
+        agent: Callable[..., Any],
+        plans: list[Any],
+        actor_factory: Callable[[Any], Any],
+        environment_factory: Callable[[Any], Any],
+        oracle_factory: Callable[[Any], Any],
+        parallelism: int = 1,
+    ) -> EvalRunResult:
+        """Execute real agent turns against pluggable users, tools, and oracles."""
+
+        from evoforge.eval.interactive import InteractiveEpisodeRunner
+
+        def execute(plan: Any) -> Any:
+            return InteractiveEpisodeRunner().run(
+                agent=agent,
+                plan=plan,
+                actor=actor_factory(plan),
+                environment=environment_factory(plan),
+                oracle=oracle_factory(plan),
+            )
+
+        with ThreadPoolExecutor(max_workers=parallelism) as pool:
+            interactive_results = list(pool.map(execute, plans))
+
+        results = [
+            EvalCaseResult(
+                case_id=item.plan.id,
+                capability=item.plan.capability,
+                agent_response=item.response_under_test(),
+                score=item.outcome.score,
+                passed=item.outcome.passed,
+                judge_reasoning=item.outcome.reasoning,
+                latency_ms=item.latency_ms,
+                metadata={
+                    "interactive": True,
+                    "termination_reason": item.termination_reason,
+                    "agent_turns": item.agent_turns,
+                    "tool_calls": item.tool_calls,
+                    "outcome": item.outcome.model_dump(mode="json"),
+                    "executed_transcript": item.transcript.model_dump(
+                        mode="json"
+                    ),
+                },
+            )
+            for item in interactive_results
+        ]
+        name = str(getattr(agent, "__name__", type(agent).__name__))
+        aggregate = self._aggregate(name, results)
+        aggregate.metadata["interactive"] = True
+        return aggregate
+
     def run_simulated(
         self,
         scenarios: list[Any],
         simulator: Any,
-        agent: Callable | None = None,
+        agent: Callable[..., Any] | None = None,
         agent_name: str | None = None,
     ) -> EvalRunResult:
         """Run a pluggable conversation simulator and score the labeled transcripts.
@@ -110,14 +176,14 @@ class EvalNamespace:
                     metadata={"simulated": True, "labels": transcript.labels},
                 )
             )
-        name = agent_name or getattr(simulator, "name", "simulator")
+        name = str(agent_name or getattr(simulator, "name", "simulator"))
         return self._aggregate(name, results)
 
     def run_full(
         self,
-        agent: Callable,
-        cases: list[EvalCase] = None,
-        scenarios: list[Any] = None,
+        agent: Callable[..., Any],
+        cases: list[EvalCase] | None = None,
+        scenarios: list[Any] | None = None,
         parallelism: int = 4,
     ) -> EvalRunResult:
         """Run both single-turn and multi-turn eval, merge results."""
@@ -133,7 +199,12 @@ class EvalNamespace:
 
         return self._aggregate(agent.__name__, results)
 
-    def _eval_case(self, agent: Callable, case: EvalCase) -> EvalCaseResult:
+    def _eval_case(
+        self,
+        agent: Callable[..., Any],
+        case: EvalCase,
+        judge_pool: Any = None,
+    ) -> EvalCaseResult:
         """Evaluate a single case (synchronous)."""
         t0 = time.perf_counter()
         try:
@@ -142,7 +213,11 @@ class EvalNamespace:
             response = f"[ERROR: {e}]"
         latency_ms = (time.perf_counter() - t0) * 1000
 
-        score, reasoning = self._score(case, str(response))
+        score, reasoning = self._score(
+            case,
+            str(response),
+            judge_pool=judge_pool,
+        )
         return EvalCaseResult(
             case_id=case.id,
             capability=case.capability,
@@ -153,7 +228,12 @@ class EvalNamespace:
             latency_ms=round(latency_ms, 1),
         )
 
-    def _score(self, case: EvalCase, response: str) -> tuple[float, str]:
+    def _score(
+        self,
+        case: EvalCase,
+        response: str,
+        judge_pool: Any = None,
+    ) -> tuple[float, str]:
         """Score a response using the configured method."""
         method = case.scoring_method
 
@@ -176,23 +256,37 @@ class EvalNamespace:
             return score, f"{hit}/{len(required)} required tools called"
 
         # Default: LLM_JUDGE
-        return self._llm_judge(case, response)
+        return self._llm_judge(case, response, pool=judge_pool)
 
-    def _llm_judge(self, case: EvalCase, response: str) -> tuple[float, str]:
+    def _llm_judge(
+        self,
+        case: EvalCase,
+        response: str,
+        pool: Any = None,
+    ) -> tuple[float, str]:
         """Score using LLM judge (synchronous Ollama call)."""
-        from evoforge.llm.ollama import OllamaLLMPool
-
-        pool = OllamaLLMPool()
+        if pool is None:
+            from evoforge.llm.ollama import OllamaLLMPool
+            pool = OllamaLLMPool()
         rubric_section = (
             f"Additional rubric:\n{case.scoring_rubric}" if case.scoring_rubric else ""
         )
         prompt = _LLM_JUDGE_PROMPT.format(
             task_spec=self._sdk.config.task_spec,
+            conversation="\n".join(
+                f"{message.role}: {message.content}"
+                for message in case.messages
+            ),
             expected=case.expected,
             rubric_section=rubric_section,
             response=response,
         )
         raw = pool.generate(prompt, system=_LLM_JUDGE_SYSTEM, temperature=0)
+        if inspect.isawaitable(raw):
+            raise RuntimeError(
+                "EvalNamespace received an async judge pool in sync mode. "
+                "Use a synchronous pool."
+            )
         try:
             m = re.search(r'\{[^}]+\}', raw, re.DOTALL)
             obj = json.loads(m.group() if m else raw)

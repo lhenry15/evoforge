@@ -116,6 +116,18 @@ def test_quality_gate_judge_consistency_gate():
     assert high.evaluate(ex, accepted=[]).accepted is True
 
 
+def test_quality_gate_fails_closed_on_unparseable_judge_score():
+    gate = QualityGate(judge_pool=FakePool(judge_score="not-a-score"))
+    ex = SyntheticExample(
+        target_mode=FailureMode.PROMPT_GAP,
+        instruction="a unique instruction",
+        ideal_response="a candidate correction",
+    )
+    report = gate.evaluate(ex, accepted=[])
+    assert report.accepted is False
+    assert report.consistency == 0.0
+
+
 # ── Generator ───────────────────────────────────────────────────────────────────
 
 

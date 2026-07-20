@@ -216,9 +216,14 @@ class ConversationGenerator:
         lines = [
             f"Scenario: {seed.scenario or seed.goal or seed.capability}",
             f"Capability under test: {seed.capability}",
+            f"Goal the correct final agent response must achieve: {seed.goal}",
             f"Difficulty — {seed.complexity_band()}.",
             f"Speakers: {roster}.",
             f"Produce between {seed.min_turns} and {seed.max_turns} turns.",
+            "Never emit consecutive turns from the same speaker; combine one speaker's "
+            "entire response, including action tokens or tool directives, into one turn.",
+            "The human turns must explicitly establish every fact needed to apply the goal. "
+            "Do not omit, weaken, or replace the targeted trigger with a merely related situation.",
         ]
         if seed.user_context:
             lines.append(f"User context: {seed.user_context}")

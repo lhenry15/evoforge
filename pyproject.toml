@@ -57,8 +57,11 @@ slack = [
 docker = [
     "docker>=7.0",               # Docker sandbox connector (V0.2)
 ]
+tau2 = [
+    "tau2 @ git+https://github.com/sierra-research/tau2-bench.git@cf71a8070269883e38a365ffa85f78f46844c1f4 ; python_version >= '3.12'",
+]
 all = [
-    "evoforge[lora,openai,together,slack,docker]",
+    "evoforge[lora,openai,together,slack,docker,tau2]",
 ]
 dev = [
     "pytest>=8.0",
@@ -84,6 +87,9 @@ Paper = "https://github.com/lhenry15/evoforge/blob/main/docs/arxiv_abstract.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/evoforge"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.ruff]
 src = ["src"]

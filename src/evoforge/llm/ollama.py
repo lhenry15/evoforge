@@ -23,9 +23,15 @@ class OllamaLLMPool:
 
     BASE_URL = "http://localhost:11434"
 
-    def __init__(self, model: str = "qwen2.5:3b", base_url: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        model: str = "qwen2.5:3b",
+        base_url: Optional[str] = None,
+        think: bool | None = None,
+    ) -> None:
         self._model = model
         self._base_url = base_url or self.BASE_URL
+        self._think = think
 
     @property
     def available_models(self) -> list[str]:
@@ -40,19 +46,32 @@ class OllamaLLMPool:
         **kwargs: Any,
     ) -> str:
         """Generate a response synchronously."""
-        resp = requests.post(f"{self._base_url}/api/chat", json={
+        payload: dict[str, Any] = {
             "model": model or self._model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
             "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_predict": kwargs.get("max_tokens", 1024),
-            },
-        }, timeout=120)
-        return resp.json().get("message", {}).get("content", "")
+            "options": self._generation_options(temperature, kwargs),
+        }
+        think = kwargs.get("think", self._think)
+        if think is not None:
+            payload["think"] = bool(think)
+        resp = requests.post(
+            f"{self._base_url}/api/chat",
+            json=payload,
+            timeout=120,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict):
+            raise RuntimeError("Ollama response did not contain a message object.")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise RuntimeError("Ollama response message has no string content.")
+        return content
 
     # Alias for backward compatibility
     generate_sync = generate
@@ -75,7 +94,7 @@ class OllamaLLMPool:
         Guarantees well-formed JSON for small models, eliminating the common
         double-wrapped-array failure.
         """
-        resp = requests.post(f"{self._base_url}/api/chat", json={
+        payload: dict[str, Any] = {
             "model": model or self._model,
             "messages": [
                 {"role": "system", "content": system},
@@ -83,12 +102,24 @@ class OllamaLLMPool:
             ],
             "stream": False,
             "format": schema,
-            "options": {
-                "temperature": temperature,
-                "num_predict": kwargs.get("max_tokens", 1024),
-            },
-        }, timeout=180)
-        content = resp.json().get("message", {}).get("content", "")
+            "options": self._generation_options(temperature, kwargs),
+        }
+        think = kwargs.get("think", self._think)
+        if think is not None:
+            payload["think"] = bool(think)
+        resp = requests.post(
+            f"{self._base_url}/api/chat",
+            json=payload,
+            timeout=180,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict):
+            raise RuntimeError("Ollama response did not contain a message object.")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise RuntimeError("Ollama response message has no string content.")
         from evoforge.llm.structured import extract_json
         return extract_json(content)
 
@@ -105,3 +136,18 @@ class OllamaLLMPool:
             self.generate(prompt, temperature=temps[i % len(temps)], **kwargs)
             for i in range(n)
         ]
+
+    @staticmethod
+    def _generation_options(
+        temperature: float,
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "temperature": temperature,
+            "num_predict": kwargs.get("max_tokens", 1024),
+        }
+        for name in ("seed", "top_k", "top_p", "repeat_penalty"):
+            value = kwargs.get(name)
+            if value is not None:
+                options[name] = value
+        return options
