@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>EvoForge τ² Frontier Findings</title>
+  <style>
+    :root {
+      --paper: #f3efe6;
+      --sheet: #fffefa;
+      --ink: #172033;
+      --muted: #667085;
+      --line: #d8d2c5;
+      --blue: #2864dc;
+      --blue-soft: #eaf1ff;
+      --red: #d9564f;
+      --red-soft: #fff0ed;
+      --purple: #7658c9;
+      --purple-soft: #f2edff;
+      --teal: #16877c;
+      --teal-soft: #e9f7f3;
+      --green: #2f855a;
+      --green-soft: #edf8f0;
+      --gold: #b67818;
+      --gold-soft: #fff7df;
+      --shadow: 0 18px 60px rgba(52, 47, 38, .12);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 0%, rgba(40, 100, 220, .09), transparent 28%),
+        radial-gradient(circle at 96% 100%, rgba(22, 135, 124, .08), transparent 26%),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .page { width: min(1480px, calc(100% - 30px)); margin: 20px auto 48px; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .toolbar strong { color: var(--ink); }
+    .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      border: 1px solid #c9c2b4;
+      border-radius: 9px;
+      background: rgba(255, 254, 250, .94);
+      color: var(--ink);
+      padding: 8px 12px;
+      font: 700 12px/1 Inter, sans-serif;
+      cursor: pointer;
+    }
+    button:hover, button.active { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+
+    header {
+      position: relative;
+      overflow: hidden;
+      padding: 38px 42px 34px;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: linear-gradient(120deg, #edf3ff 0%, #fffefa 52%, #edf8f4 100%);
+      box-shadow: var(--shadow);
+    }
+    header::after {
+      position: absolute;
+      right: -80px;
+      bottom: -135px;
+      width: 390px;
+      height: 390px;
+      border: 55px solid rgba(40, 100, 220, .07);
+      border-radius: 50%;
+      content: "";
+    }
+    .kicker {
+      margin-bottom: 12px;
+      color: var(--blue);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 2.5px;
+    }
+    h1 {
+      max-width: 1050px;
+      margin: 0;
+      font: 750 clamp(33px, 4vw, 54px)/1.07 Georgia, "Times New Roman", serif;
+      letter-spacing: -1.2px;
+    }
+    .subtitle {
+      max-width: 1040px;
+      margin: 17px 0 0;
+      color: var(--muted);
+      font-size: 17px;
+      line-height: 1.55;
+    }
+
+    .verdict {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 18px;
+      align-items: center;
+      margin-top: 18px;
+      padding: 17px 20px;
+      border: 1px solid #e1c98f;
+      border-radius: 15px;
+      background: rgba(255, 247, 223, .86);
+    }
+    .verdict-badge {
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--gold);
+      color: white;
+      font-size: 11px;
+      font-weight: 850;
+      letter-spacing: .9px;
+      white-space: nowrap;
+    }
+    .verdict strong { display: block; margin-bottom: 3px; }
+    .verdict span { color: #64573f; font-size: 13px; line-height: 1.45; }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin: 18px 0;
+    }
+    .kpi {
+      padding: 18px 18px 16px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--sheet);
+      box-shadow: 0 8px 25px rgba(52, 47, 38, .06);
+    }
+    .kpi .value { font: 800 29px/1 Inter, sans-serif; }
+    .kpi .label { margin-top: 8px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .65px; }
+
+    section {
+      margin-top: 18px;
+      padding: 26px;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: var(--sheet);
+      box-shadow: 0 9px 32px rgba(52, 47, 38, .07);
+    }
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 18px;
+      margin-bottom: 22px;
+    }
+    h2 { margin: 0; font: 750 28px/1.15 Georgia, "Times New Roman", serif; }
+    .section-head p { max-width: 720px; margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .section-number {
+      color: #aaa293;
+      font: 800 13px Inter, sans-serif;
+      letter-spacing: 1.2px;
+    }
+
+    .domain-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .domain-card {
+      padding: 21px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: #fbf9f4;
+    }
+    .domain-card h3 { margin: 0 0 17px; font-size: 17px; }
+    .rate-row {
+      display: grid;
+      grid-template-columns: 105px 1fr 58px;
+      gap: 12px;
+      align-items: center;
+      margin: 14px 0;
+    }
+    .rate-row span { color: var(--muted); font-size: 12px; font-weight: 700; }
+    .track { height: 18px; overflow: hidden; border-radius: 9px; background: #e7e2d8; }
+    .fill {
+      width: var(--w);
+      height: 100%;
+      border-radius: inherit;
+    }
+    .retail { background: var(--red); }
+    .airline { background: var(--blue); }
+    .rate-value { color: var(--ink) !important; text-align: right; font-variant-numeric: tabular-nums; }
+    .domain-note {
+      margin-top: 17px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      color: #5f5544;
+      background: var(--gold-soft);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .plot-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 20px; }
+    .plot-wrap {
+      position: relative;
+      min-height: 520px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: #fbf9f4;
+    }
+    #scatter { display: block; width: 100%; height: 500px; }
+    .plot-note {
+      padding: 18px;
+      border: 1px solid #efc1bc;
+      border-radius: 15px;
+      background: var(--red-soft);
+    }
+    .plot-note h3 { margin: 0 0 11px; font-size: 16px; }
+    .plot-note p, .plot-note li { color: #65515a; font-size: 12.5px; line-height: 1.55; }
+    .plot-note ul { padding-left: 18px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 13px; margin-top: 18px; color: var(--muted); font-size: 11px; }
+    .legend-item { display: flex; align-items: center; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+
+    .metric-controls { display: flex; gap: 8px; }
+    .metric-grid { display: grid; grid-template-columns: 1.35fr .65fr; gap: 18px; }
+    .metric-chart {
+      min-height: 360px;
+      padding: 19px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: #fbf9f4;
+    }
+    .metric-row {
+      display: grid;
+      grid-template-columns: 145px 1fr 62px;
+      gap: 11px;
+      align-items: center;
+      margin: 17px 0;
+    }
+    .metric-label { font-size: 12px; font-weight: 750; }
+    .metric-bar-track { height: 20px; border-radius: 10px; background: #e7e2d8; }
+    .metric-bar { height: 100%; width: var(--w); border-radius: inherit; }
+    .risk { background: var(--red); }
+    .uncertainty { background: var(--purple); }
+    .combined { background: var(--teal); }
+    .metric-value { text-align: right; font: 750 12px "SFMono-Regular", Consolas, monospace; }
+    .metric-caption { margin-top: 19px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+    .delta-card {
+      padding: 20px;
+      border: 1px solid #efc1bc;
+      border-radius: 15px;
+      background: var(--red-soft);
+    }
+    .delta-card h3 { margin: 0 0 14px; font-size: 16px; }
+    .delta-number { margin: 9px 0 4px; color: var(--red); font: 850 34px/1 Inter, sans-serif; }
+    .delta-card p { color: #65515a; font-size: 12.5px; line-height: 1.5; }
+    .small-delta {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      padding: 11px 0;
+      border-top: 1px solid #efc1bc;
+      font-size: 12px;
+    }
+
+    .comparison-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+    .comparison-card {
+      padding: 19px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: #fbf9f4;
+    }
+    .comparison-card h3 { margin: 0 0 14px; font-size: 15px; }
+    .comparison-number { font: 850 30px/1 Inter, sans-serif; }
+    .comparison-card p { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+    .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .stacked {
+      display: flex;
+      height: 34px;
+      overflow: hidden;
+      border-radius: 10px;
+      background: #e7e2d8;
+    }
+    .seg { display: grid; place-items: center; min-width: 2px; color: white; font-size: 10px; font-weight: 800; }
+    .seg.user { background: var(--red); }
+    .seg.tool { background: var(--gold); }
+    .seg.turns { background: var(--purple); }
+    .mode-legend { display: grid; gap: 9px; margin-top: 15px; }
+    .mode-line { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+
+    .decision-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .decision-card { padding: 20px; border-radius: 15px; }
+    .supported { border: 1px solid #c5dfcb; background: var(--green-soft); }
+    .unsupported { border: 1px solid #efc1bc; background: var(--red-soft); }
+    .decision-card h3 { margin: 0 0 12px; font-size: 16px; }
+    .decision-card li { margin: 9px 0; color: #53605c; font-size: 12.5px; line-height: 1.45; }
+    .next {
+      margin-top: 18px;
+      padding: 21px;
+      border: 1px solid #c2d1ee;
+      border-radius: 15px;
+      background: var(--blue-soft);
+    }
+    .next h3 { margin: 0 0 13px; }
+    .next ol { display: grid; grid-template-columns: repeat(5, 1fr); gap: 11px; margin: 0; padding: 0; list-style: none; counter-reset: steps; }
+    .next li {
+      position: relative;
+      min-height: 92px;
+      padding: 39px 13px 13px;
+      border: 1px solid #c2d1ee;
+      border-radius: 12px;
+      background: rgba(255,255,255,.58);
+      color: #46536c;
+      font-size: 11.5px;
+      line-height: 1.4;
+      counter-increment: steps;
+    }
+    .next li::before {
+      position: absolute;
+      top: 11px;
+      left: 13px;
+      display: grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--blue);
+      color: white;
+      content: counter(steps);
+      font-size: 10px;
+      font-weight: 800;
+    }
+
+    footer {
+      margin-top: 18px;
+      padding: 18px 22px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: #fbf9f4;
+      color: var(--muted);
+      font: 11px/1.55 "SFMono-Regular", Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    .tooltip {
+      position: fixed;
+      z-index: 20;
+      display: none;
+      max-width: 310px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: rgba(23, 32, 51, .95);
+      color: white;
+      pointer-events: none;
+      font-size: 11px;
+      line-height: 1.5;
+      box-shadow: 0 8px 25px rgba(0,0,0,.2);
+    }
+
+    @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+    @media (max-width: 1000px) {
+      .kpis { grid-template-columns: repeat(2, 1fr); }
+      .plot-layout, .metric-grid, .decision-grid { grid-template-columns: 1fr; }
+      .next ol { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 700px) {
+      .page { width: min(100% - 16px, 1480px); margin-top: 8px; }
+      .toolbar { align-items: flex-start; flex-direction: column; }
+      header { padding: 27px 23px; }
+      section { padding: 19px; }
+      .domain-grid, .comparison-grid, .mode-grid { grid-template-columns: 1fr; }
+      .kpis { grid-template-columns: 1fr; }
+      .next ol { grid-template-columns: 1fr; }
+      .section-head { align-items: flex-start; flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; }
+    }
+    @media print {
+      @page { size: landscape; margin: 7mm; }
+      body { background: white; }
+      .page { width: 100%; margin: 0; }
+      .toolbar { display: none; }
+      header, section { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <div class="toolbar">
+      <div><strong>τ² Qwen replication</strong> &middot; exact-support findings dashboard</div>
+      <div class="toolbar-actions">
+        <button type="button" onclick="document.getElementById('decision').scrollIntoView()">Jump to decision</button>
+        <button type="button" onclick="window.print()">Print / PDF</button>
+      </div>
+    </div>
+
+    <header>
+      <div class="kicker">EVOFORGE · CAPABILITY-FRONTIER REPLICATION</div>
+      <h1>What the 320-unit τ² experiment actually says</h1>
+      <p class="subtitle">
+        The run is a strong engineering success and a useful negative scientific result:
+        failure risk transfers within the non-degenerate airline domain, but the current
+        uncertainty/frontier score does not add discrimination beyond risk.
+      </p>
+      <div class="verdict">
+        <div class="verdict-badge">DIAGNOSTIC RESULT</div>
+        <div>
+          <strong>Do not use the pooled AUROC as evidence for capability-boundary novelty.</strong>
+          <span>Retail is almost always wrong while airline is almost always correct. Pooling therefore rewards domain identification more than within-domain boundary detection.</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="kpis">
+      <div class="kpi"><div class="value">320/320</div><div class="label">EXACT UNITS SUCCEEDED</div></div>
+      <div class="kpi"><div class="value">0</div><div class="label">FAILURES OR TIMEOUTS</div></div>
+      <div class="kpi"><div class="value">32</div><div class="label">FROZEN TASK NODES</div></div>
+      <div class="kpi"><div class="value">10</div><div class="label">ROLLOUTS PER NODE</div></div>
+      <div class="kpi"><div class="value">22.6 h</div><div class="label">SERIAL WALL-CLOCK RUN</div></div>
+    </div>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <div class="section-number">01 · OUTCOMES</div>
+          <h2>The two domains occupy opposite capability regimes</h2>
+          <p>Pass rates are computed from official native τ² rewards. The calibration and future windows are family-isolated.</p>
+        </div>
+      </div>
+      <div class="domain-grid">
+        <article class="domain-card">
+          <h3 style="color:var(--red)">Retail</h3>
+          <div class="rate-row">
+            <span>Calibration</span><div class="track"><div class="fill retail" style="--w:0%"></div></div><span class="rate-value">0.0%</span>
+          </div>
+          <div class="rate-row">
+            <span>Future</span><div class="track"><div class="fill retail" style="--w:3.57%"></div></div><span class="rate-value">3.6%</span>
+          </div>
+          <div class="domain-note">All retail calibration outcomes failed. A calibrated retail predictor therefore collapses to a constant and cannot test discrimination.</div>
+        </article>
+        <article class="domain-card">
+          <h3 style="color:var(--blue)">Airline</h3>
+          <div class="rate-row">
+            <span>Calibration</span><div class="track"><div class="fill airline" style="--w:35.71%"></div></div><span class="rate-value">35.7%</span>
+          </div>
+          <div class="rate-row">
+            <span>Future</span><div class="track"><div class="fill airline" style="--w:92.86%"></div></div><span class="rate-value">92.9%</span>
+          </div>
+          <div class="domain-note">Airline contains both calibration outcomes and rare future failures, so it is the only domain that supports a meaningful calibrated comparison.</div>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <div class="section-number">02 · TASK-LEVEL TRANSFER</div>
+          <h2>Pilot risk tracks future failure—but mostly by domain</h2>
+          <p>Each point is one task node. Horizontal position is pilot failure risk; vertical position is the failure rate over seven frozen future rollouts. Bubble size is the frontier score.</p>
+        </div>
+      </div>
+      <div class="plot-layout">
+        <div class="plot-wrap">
+          <svg id="scatter" viewBox="0 0 900 500" role="img" aria-label="Pilot failure risk versus future failure rate"></svg>
+          <div class="legend">
+            <div class="legend-item"><span class="dot" style="background:var(--red)"></span>Retail</div>
+            <div class="legend-item"><span class="dot" style="background:var(--blue)"></span>Airline</div>
+            <div class="legend-item"><span class="dot" style="background:transparent;border:2px solid var(--ink)"></span>Calibration node</div>
+            <div class="legend-item">Bubble size = frontier score</div>
+          </div>
+        </div>
+        <aside class="plot-note">
+          <h3>Why pooled AUROC inflates</h3>
+          <p>The point cloud separates into a high-failure retail band and a low-failure airline band.</p>
+          <ul>
+            <li>Retail future rollouts: 54 failures out of 56.</li>
+            <li>Airline future rollouts: 4 failures out of 56.</li>
+            <li>A pooled model can rank domains without locating a boundary inside either domain.</li>
+          </ul>
+          <p><strong>Reviewer interpretation:</strong> require domain-stratified evaluation and within-domain confidence intervals before making a frontier claim.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <div class="section-number">03 · PREDICTION</div>
+          <h2>Frontier uncertainty does not improve discrimination</h2>
+          <p>Higher AUROC and average precision are better; lower Brier score is better. Retail is excluded from the calibrated comparison because its calibration labels contain only failures.</p>
+        </div>
+        <div class="metric-controls">
+          <button id="airlineButton" class="active" type="button">Airline</button>
+          <button id="pooledButton" type="button">Pooled</button>
+        </div>
+      </div>
+      <div class="metric-grid">
+        <div class="metric-chart">
+          <h3 id="metricTitle" style="margin:0 0 4px">Airline AUROC</h3>
+          <div id="metricRows"></div>
+          <p id="metricCaption" class="metric-caption"></p>
+        </div>
+        <aside class="delta-card">
+          <h3>Incremental frontier value</h3>
+          <div id="deltaNumber" class="delta-number">−0.050</div>
+          <p id="deltaText">Adding the frontier score reduces airline AUROC relative to failure risk alone.</p>
+          <div class="small-delta"><span>Average precision delta</span><strong id="apDelta">0.000</strong></div>
+          <div class="small-delta"><span>Brier delta</span><strong id="brierDelta">−0.0004</strong></div>
+          <p style="margin-bottom:0">The tiny Brier improvement does not offset the loss in ranking quality.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <div class="section-number">04 · CROSS-BENCHMARK REPLICATION</div>
+          <h2>The refund experiment points in the same direction</h2>
+          <p>Calibrated prediction on 300 sealed refund rollouts also favors empirical failure risk over the current uncertainty formulations.</p>
+        </div>
+      </div>
+      <div class="comparison-grid">
+        <article class="comparison-card">
+          <h3 style="color:var(--red)">Failure risk</h3>
+          <div class="comparison-number">0.713</div>
+          <p>AUROC · AP 0.813 · Brier 0.178 · ECE 0.052</p>
+        </article>
+        <article class="comparison-card">
+          <h3 style="color:var(--purple)">Behavioral uncertainty</h3>
+          <div class="comparison-number">0.605</div>
+          <p>AUROC · AP 0.780 · Brier 0.212 · ECE 0.154</p>
+        </article>
+        <article class="comparison-card">
+          <h3 style="color:var(--teal)">Frontier score</h3>
+          <div class="comparison-number">0.640</div>
+          <p>AUROC · AP 0.810 · Brier 0.200 · ECE 0.114</p>
+        </article>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div>
+          <div class="section-number">05 · FAILURE PHENOTYPES</div>
+          <h2>Most failures terminate before successful tool completion</h2>
+          <p>Counts below aggregate all seven-rollout future evidence for both calibration and future task nodes.</p>
+        </div>
+      </div>
+      <div class="mode-grid">
+        <article class="domain-card">
+          <h3>Retail · 110 failures</h3>
+          <div class="stacked">
+            <div class="seg user" style="width:49.1%">54</div>
+            <div class="seg tool" style="width:37.3%">41</div>
+            <div class="seg turns" style="width:13.6%">15</div>
+          </div>
+          <div class="mode-legend">
+            <div class="mode-line"><span class="dot" style="background:var(--red)"></span><span>User ended without success</span><strong>54</strong></div>
+            <div class="mode-line"><span class="dot" style="background:var(--gold)"></span><span>No tool execution</span><strong>41</strong></div>
+            <div class="mode-line"><span class="dot" style="background:var(--purple)"></span><span>Maximum agent turns</span><strong>15</strong></div>
+          </div>
+        </article>
+        <article class="domain-card">
+          <h3>Airline · 40 failures</h3>
+          <div class="stacked">
+            <div class="seg user" style="width:42.5%">17</div>
+            <div class="seg tool" style="width:30%">12</div>
+            <div class="seg turns" style="width:27.5%">11</div>
+          </div>
+          <div class="mode-legend">
+            <div class="mode-line"><span class="dot" style="background:var(--red)"></span><span>User ended without success</span><strong>17</strong></div>
+            <div class="mode-line"><span class="dot" style="background:var(--gold)"></span><span>No tool execution</span><strong>12</strong></div>
+            <div class="mode-line"><span class="dot" style="background:var(--purple)"></span><span>Maximum agent turns</span><strong>11</strong></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="decision">
+      <div class="section-head">
+        <div>
+          <div class="section-number">06 · RESEARCH DECISION</div>
+          <h2>What is supported—and what must change</h2>
+        </div>
+      </div>
+      <div class="decision-grid">
+        <article class="decision-card supported">
+          <h3>Supported by the evidence</h3>
+          <ul>
+            <li>The resumable exact-support protocol can complete a real 320-unit tool-agent study without infrastructure loss.</li>
+            <li>Pilot failure risk predicts rare future airline failures (AUROC 0.837).</li>
+            <li>Agent capability is strongly domain-conditional; one aggregate score hides qualitatively different regimes.</li>
+            <li>Trajectory failure modes provide actionable structure beyond binary pass/fail.</li>
+          </ul>
+        </article>
+        <article class="decision-card unsupported">
+          <h3>Not supported yet</h3>
+          <ul>
+            <li>The current entropy-based frontier score does not outperform empirical failure risk.</li>
+            <li>Pooled AUROC is not valid evidence of within-domain capability-boundary detection.</li>
+            <li>Native τ² tasks lack controlled mutation edges, so local instability is zero and no geometric frontier is identified.</li>
+            <li>The retail calibration set is outcome-degenerate and cannot fit a useful calibrated predictor.</li>
+          </ul>
+        </article>
+      </div>
+      <div class="next">
+        <h3>Next experiment required for the novelty claim</h3>
+        <ol>
+          <li>Learn a trajectory/scenario representation instead of treating unrelated tasks as neighboring frontier nodes.</li>
+          <li>Create controlled semantic mutations around observed failures and candidate boundary points.</li>
+          <li>Stratify calibration support so every domain contains both success and failure outcomes.</li>
+          <li>Compare active boundary querying against risk-only, random, replay, and paraphrase baselines.</li>
+          <li>Remediate from acquired failures and measure outward movement on frozen weighted support.</li>
+        </ol>
+      </div>
+    </section>
+
+    <footer>
+      Protocol: tau2-frontier-qwen35-v4 · model: qwen3.5:9b · model digest:
+      6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7 ·
+      protocol digest: 305a6740c321d0c7ab731f3ac761f354b80ee29fb68e214b79bb1633f79e02bb ·
+      exact analysis: /Users/kl87/.copilot/session-state/2ae57495-aab2-4131-bd09-2688e6063cb4/files/tau2-frontier-qwen35-longrun-v4b/analysis.json
+    </footer>
+  </main>
+
+  <div id="tooltip" class="tooltip"></div>
+
+  <script>
+    const points = [
+      ["retail","calibration",.8,.279509,1,"ff76dd"],["retail","calibration",.8,.285637,1,"004e30"],
+      ["retail","calibration",.8,.276445,1,"2b36a6"],["retail","calibration",.8,.210637,1,"9dad0c"],
+      ["retail","calibration",.8,.279509,1,"a144d1"],["retail","calibration",.8,.173137,1,"39f5f5"],
+      ["retail","calibration",.4,.46518,1,"4598d7"],["retail","calibration",.8,.276445,1,"a7b165"],
+      ["retail","future",.8,.282573,1,"61780a"],["retail","future",.8,.285637,1,"9dde64"],
+      ["retail","future",.8,.276445,1,"ad033b"],["retail","future",.4,.468244,.714286,"c6ff18"],
+      ["retail","future",.8,.276445,1,"5bfb41"],["retail","future",.8,.276445,1,"31c577"],
+      ["retail","future",.8,.279509,1,"954a32"],["retail","future",.8,.285637,1,"2d0477"],
+      ["airline","calibration",.2,.214804,0,"700311"],["airline","calibration",.2,.214804,0,"943481"],
+      ["airline","calibration",.8,.276445,1,"4ba45f"],["airline","calibration",.2,.214804,.142857,"4091d4"],
+      ["airline","calibration",.8,.279509,1,"27995f"],["airline","calibration",.8,.285637,1,"56a55e"],
+      ["airline","calibration",.8,.276445,1,"2252fc"],["airline","calibration",.8,.279509,1,"3f09d1"],
+      ["airline","future",.2,.211399,0,"2f7b79"],["airline","future",.4,.468244,.428571,"a26940"],
+      ["airline","future",.2,.214804,0,"f99979"],["airline","future",.2,.214804,0,"c3438f"],
+      ["airline","future",.2,.211399,0,"1e6afe"],["airline","future",.2,.211399,0,"877680"],
+      ["airline","future",.2,.214804,0,"08fb16"],["airline","future",.2,.211399,.142857,"de7df5"]
+    ];
+
+    const metrics = {
+      airline: {
+        title: "Airline AUROC",
+        rows: [
+          ["Failure risk", .836538, "risk"],
+          ["Frontier score", .786058, "uncertainty"],
+          ["Risk + frontier", .786058, "combined"]
+        ],
+        caption: "Failure risk alone provides the best airline ranking. All three methods have AP 0.339 because only four of 56 future rollouts fail.",
+        delta: -.050481,
+        apDelta: 0,
+        brierDelta: -.000416,
+        deltaText: "Adding the frontier score reduces airline AUROC relative to failure risk alone."
+      },
+      pooled: {
+        title: "Pooled AUROC",
+        rows: [
+          ["Failure risk", .982759, "risk"],
+          ["Frontier score", .885536, "uncertainty"],
+          ["Risk + frontier", .979406, "combined"]
+        ],
+        caption: "The pooled score is dominated by the retail-versus-airline base-rate split. It should not be interpreted as within-domain frontier detection.",
+        delta: -.003352,
+        apDelta: 0,
+        brierDelta: -.002732,
+        deltaText: "The combined pooled model remains slightly worse than risk alone on AUROC."
+      }
+    };
+
+    function svgElement(name, attrs = {}) {
+      const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+      Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, value));
+      return element;
+    }
+
+    function renderScatter() {
+      const svg = document.getElementById("scatter");
+      const width = 900, height = 500;
+      const margin = { left: 78, right: 28, top: 28, bottom: 64 };
+      const plotW = width - margin.left - margin.right;
+      const plotH = height - margin.top - margin.bottom;
+      const x = value => margin.left + value * plotW;
+      const y = value => margin.top + (1 - value) * plotH;
+
+      svg.innerHTML = "";
+      const bg = svgElement("rect", { x: margin.left, y: margin.top, width: plotW, height: plotH, rx: 12, fill: "#fffefa", stroke: "#d8d2c5" });
+      svg.appendChild(bg);
+
+      for (let tick = 0; tick <= 10; tick += 2) {
+        const value = tick / 10;
+        const gx = x(value), gy = y(value);
+        svg.appendChild(svgElement("line", { x1: gx, y1: margin.top, x2: gx, y2: margin.top + plotH, stroke: "#e5e0d7", "stroke-width": 1 }));
+        svg.appendChild(svgElement("line", { x1: margin.left, y1: gy, x2: margin.left + plotW, y2: gy, stroke: "#e5e0d7", "stroke-width": 1 }));
+        const tx = svgElement("text", { x: gx, y: height - 35, "text-anchor": "middle", fill: "#667085", "font-size": 11 });
+        tx.textContent = value.toFixed(1); svg.appendChild(tx);
+        const ty = svgElement("text", { x: 62, y: gy + 4, "text-anchor": "end", fill: "#667085", "font-size": 11 });
+        ty.textContent = value.toFixed(1); svg.appendChild(ty);
+      }
+
+      const xLabel = svgElement("text", { x: margin.left + plotW / 2, y: height - 9, "text-anchor": "middle", fill: "#46536c", "font-size": 12, "font-weight": 700 });
+      xLabel.textContent = "Pilot failure risk"; svg.appendChild(xLabel);
+      const yLabel = svgElement("text", { x: 18, y: margin.top + plotH / 2, "text-anchor": "middle", fill: "#46536c", "font-size": 12, "font-weight": 700, transform: `rotate(-90 18 ${margin.top + plotH / 2})` });
+      yLabel.textContent = "Future failure rate"; svg.appendChild(yLabel);
+
+      const retailBand = svgElement("rect", { x: margin.left, y: y(1) - 9, width: plotW, height: 18, fill: "#fff0ed", opacity: .75 });
+      const airlineBand = svgElement("rect", { x: margin.left, y: y(0) - 9, width: plotW, height: 18, fill: "#eaf1ff", opacity: .75 });
+      svg.insertBefore(retailBand, bg.nextSibling); svg.insertBefore(airlineBand, bg.nextSibling);
+
+      const tooltip = document.getElementById("tooltip");
+      points.forEach((point, index) => {
+        const [domain, partition, risk, uncertainty, futureRate, id] = point;
+        const jitter = (((index * 37) % 17) - 8) / 420;
+        const cx = x(Math.min(.99, Math.max(.01, risk + jitter)));
+        const cy = y(Math.min(.99, Math.max(.01, futureRate + jitter / 2)));
+        const radius = 6 + uncertainty * 17;
+        const circle = svgElement("circle", {
+          cx, cy, r: radius,
+          fill: domain === "retail" ? "#d9564f" : "#2864dc",
+          opacity: .78,
+          stroke: partition === "calibration" ? "#172033" : "#fffefa",
+          "stroke-width": partition === "calibration" ? 2.3 : 1.5
+        });
+        circle.style.cursor = "crosshair";
+        circle.addEventListener("mousemove", event => {
+          tooltip.style.display = "block";
+          tooltip.style.left = `${event.clientX + 13}px`;
+          tooltip.style.top = `${event.clientY + 13}px`;
+          tooltip.innerHTML = `<strong>${domain} · ${partition}</strong><br>node …${id}<br>pilot risk: ${risk.toFixed(2)}<br>frontier score: ${uncertainty.toFixed(3)}<br>future failure: ${(futureRate * 100).toFixed(1)}%`;
+        });
+        circle.addEventListener("mouseleave", () => tooltip.style.display = "none");
+        svg.appendChild(circle);
+      });
+    }
+
+    function renderMetrics(domain) {
+      const data = metrics[domain];
+      document.getElementById("metricTitle").textContent = data.title;
+      const rows = document.getElementById("metricRows");
+      rows.innerHTML = data.rows.map(([label, value, kind]) => `
+        <div class="metric-row">
+          <div class="metric-label">${label}</div>
+          <div class="metric-bar-track"><div class="metric-bar ${kind}" style="--w:${value * 100}%"></div></div>
+          <div class="metric-value">${value.toFixed(3)}</div>
+        </div>`).join("");
+      document.getElementById("metricCaption").textContent = data.caption;
+      document.getElementById("deltaNumber").textContent = `${data.delta < 0 ? "−" : "+"}${Math.abs(data.delta).toFixed(3)}`;
+      document.getElementById("deltaText").textContent = data.deltaText;
+      document.getElementById("apDelta").textContent = data.apDelta.toFixed(3);
+      document.getElementById("brierDelta").textContent = `${data.brierDelta < 0 ? "−" : "+"}${Math.abs(data.brierDelta).toFixed(4)}`;
+      document.getElementById("airlineButton").classList.toggle("active", domain === "airline");
+      document.getElementById("pooledButton").classList.toggle("active", domain === "pooled");
+    }
+
+    document.getElementById("airlineButton").addEventListener("click", () => renderMetrics("airline"));
+    document.getElementById("pooledButton").addEventListener("click", () => renderMetrics("pooled"));
+    renderScatter();
+    renderMetrics("airline");
+  </script>
+</body>
+</html>

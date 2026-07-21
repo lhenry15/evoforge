@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>EvoForge: Iterative Capability-Boundary Discovery and Expansion</title>
+  <style>
+    :root {
+      --paper: #f3efe6;
+      --sheet: #fffefa;
+      --ink: #172033;
+      --muted: #667085;
+      --line: #d8d2c5;
+      --blue: #2864dc;
+      --blue-soft: #eaf1ff;
+      --red: #d9564f;
+      --red-soft: #fff0ed;
+      --purple: #7658c9;
+      --purple-soft: #f2edff;
+      --teal: #16877c;
+      --teal-soft: #e9f7f3;
+      --green: #2f855a;
+      --green-soft: #edf8f0;
+      --gold: #b67818;
+      --gold-soft: #fff7df;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      padding: 20px;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 0%, rgba(40, 100, 220, .08), transparent 29%),
+        radial-gradient(circle at 96% 100%, rgba(22, 135, 124, .08), transparent 27%),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .page { width: min(1840px, 100%); margin: 0 auto; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .toolbar strong { color: var(--ink); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      border: 1px solid #c9c2b4;
+      border-radius: 9px;
+      background: rgba(255, 254, 250, .95);
+      color: var(--ink);
+      padding: 8px 12px;
+      font: 700 12px/1 Inter, ui-sans-serif, sans-serif;
+      cursor: pointer;
+      box-shadow: 0 3px 12px rgba(52, 47, 38, .06);
+    }
+    button:hover { border-color: var(--blue); color: var(--blue); }
+
+    figure {
+      margin: 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: var(--sheet);
+      box-shadow: 0 20px 70px rgba(52, 47, 38, .13);
+    }
+    svg { display: block; width: 100%; height: auto; background: var(--sheet); }
+    figcaption {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 14px;
+      padding: 15px 22px 17px;
+      border-top: 1px solid var(--line);
+      background: #fbf9f4;
+      color: #424b5d;
+      font: 13px/1.5 Georgia, "Times New Roman", serif;
+    }
+    figcaption b { color: var(--ink); }
+    .note {
+      margin: 11px auto 0;
+      color: var(--muted);
+      text-align: center;
+      font-size: 12px;
+    }
+
+    @media (max-width: 900px) {
+      body { padding: 8px; }
+      .toolbar { align-items: flex-start; flex-direction: column; }
+      figure { overflow-x: auto; border-radius: 12px; }
+      svg { width: 1700px; max-width: none; }
+      figcaption { grid-template-columns: 1fr; }
+    }
+    @media print {
+      @page { size: landscape; margin: 6mm; }
+      body { padding: 0; background: white; }
+      .toolbar, .note { display: none; }
+      .page { width: 100%; }
+      figure { border: 0; border-radius: 0; box-shadow: none; }
+      figcaption { padding: 8px 3px 0; background: white; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <div class="toolbar">
+      <div><strong>Capability-boundary algorithm</strong> &middot; animated 2D explanation &middot; static vector export</div>
+      <div class="actions">
+        <button id="playButton" type="button">Play boundary loop</button>
+        <button id="nextButton" type="button">Next step</button>
+        <button id="resetButton" type="button">Reset</button>
+        <button id="downloadButton" type="button">Download SVG</button>
+        <button type="button" onclick="window.print()">Print / PDF</button>
+      </div>
+    </div>
+
+    <figure>
+      <svg id="boundaryFigure" viewBox="0 0 1800 980" role="img" aria-labelledby="figureTitle figureDesc">
+        <title id="figureTitle">Iterative capability-boundary discovery and expansion</title>
+        <desc id="figureDesc">
+          Failed and successful agent trajectories are embedded in a learned two-dimensional
+          scenario space. Repeated execution estimates a success field and uncertainty band.
+          Active queries generate and execute controlled synthetic probes near the capability
+          boundary. Grounded failures become corrective data, and the boundary is re-estimated
+          after remediation to measure outward expansion.
+        </desc>
+
+        <defs>
+          <filter id="shadow" x="-20%" y="-25%" width="140%" height="160%">
+            <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#25314b" flood-opacity=".11"/>
+          </filter>
+          <filter id="glowPurple" x="-100%" y="-100%" width="300%" height="300%">
+            <feGaussianBlur stdDeviation="7" result="blur"/>
+            <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+          <linearGradient id="headerWash" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#edf3ff"/>
+            <stop offset=".52" stop-color="#fffefa"/>
+            <stop offset="1" stop-color="#edf8f4"/>
+          </linearGradient>
+          <linearGradient id="capabilityField" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0" stop-color="#dff2e5"/>
+            <stop offset=".42" stop-color="#f8f6f0"/>
+            <stop offset=".58" stop-color="#faf3f0"/>
+            <stop offset="1" stop-color="#fde5e1"/>
+          </linearGradient>
+          <radialGradient id="failureDensity">
+            <stop offset="0" stop-color="#d9564f" stop-opacity=".24"/>
+            <stop offset=".65" stop-color="#d9564f" stop-opacity=".09"/>
+            <stop offset="1" stop-color="#d9564f" stop-opacity="0"/>
+          </radialGradient>
+          <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+            <path d="M44 0 L0 0 0 44" fill="none" stroke="#d8d2c5" stroke-width=".65" opacity=".45"/>
+          </pattern>
+          <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.3" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#2864dc"/>
+          </marker>
+          <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.3" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#7658c9"/>
+          </marker>
+          <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.3" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#2f855a"/>
+          </marker>
+          <marker id="arrowRed" viewBox="0 0 10 10" refX="8.3" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 Z" fill="#d9564f"/>
+          </marker>
+          <style>
+            .kicker { font: 800 13px Inter, sans-serif; letter-spacing: 2.2px; fill: #2864dc; }
+            .title { font: 750 38px Georgia, serif; fill: #172033; letter-spacing: -.55px; }
+            .subtitle { font: 500 16px Inter, sans-serif; fill: #667085; }
+            .panelTitle { font: 750 21px Georgia, serif; fill: #172033; }
+            .body { font: 500 12.5px Inter, sans-serif; fill: #5f697d; }
+            .small { font: 600 11px Inter, sans-serif; fill: #667085; }
+            .tiny { font: 600 9.8px Inter, sans-serif; fill: #667085; }
+            .label { font: 750 11.5px Inter, sans-serif; fill: #25314b; }
+            .mono { font: 650 11.2px "SFMono-Regular", Consolas, monospace; fill: #354158; }
+            .axis { font: 700 11.5px Inter, sans-serif; fill: #59657a; }
+            .stepNo { font: 800 13px Inter, sans-serif; fill: white; text-anchor: middle; dominant-baseline: central; }
+            .boundaryLabel { font: 800 12px Inter, sans-serif; }
+            .semanticLayer, .algorithmRow {
+              transition: opacity .38s ease, filter .38s ease;
+            }
+            #boundaryFigure.walkthrough .semanticLayer,
+            #boundaryFigure.walkthrough .algorithmRow {
+              opacity: .07;
+            }
+            #boundaryFigure.walkthrough .semanticLayer.active,
+            #boundaryFigure.walkthrough .algorithmRow.active {
+              opacity: 1;
+            }
+            #boundaryFigure.walkthrough .algorithmRow.active {
+              filter: drop-shadow(0 7px 9px rgba(37, 49, 75, .12));
+            }
+            .flow {
+              fill: none;
+              stroke-linecap: round;
+              stroke-dasharray: 8 7;
+            }
+            #layerObserved.active .observation {
+              animation: nodeIn .48s ease both;
+            }
+            #layerObserved.active .observation:nth-of-type(2n) { animation-delay: .12s; }
+            #layerObserved.active .observation:nth-of-type(3n) { animation-delay: .24s; }
+            #layerDensity.active .densityContour {
+              stroke-dasharray: 500;
+              stroke-dashoffset: 500;
+              animation: draw .9s ease forwards;
+            }
+            #layerBoundary0.active .boundaryPath,
+            #layerBoundary1.active .boundaryPath,
+            #layerBoundary2.active .boundaryPath {
+              stroke-dasharray: 1300;
+              stroke-dashoffset: 1300;
+              animation: draw 1.15s ease forwards;
+            }
+            #layerBoundary0.active .uncertaintyBand {
+              animation: bandIn .8s ease both;
+            }
+            #layerQueries0.active .queryRing,
+            #layerQueries1.active .queryRing {
+              transform-box: fill-box;
+              transform-origin: center;
+              animation: queryPulse 1.15s ease-in-out infinite;
+            }
+            #layerSynthetic0.active .mutationBranch,
+            #layerSynthetic1.active .mutationBranch {
+              stroke-dasharray: 220;
+              stroke-dashoffset: 220;
+              animation: draw .75s ease forwards;
+            }
+            #layerSynthetic0.active .syntheticPoint,
+            #layerSynthetic1.active .syntheticPoint {
+              animation: pointPop .48s .55s ease both;
+            }
+            #layerExpansion1.active .expansionBand,
+            #layerExpansion2.active .expansionBand {
+              animation: bandIn .8s ease both;
+            }
+            #layerDatasets.active .datasetCard {
+              animation: dataIn .55s ease both;
+            }
+
+            @keyframes draw { to { stroke-dashoffset: 0; } }
+            @keyframes nodeIn {
+              from { opacity: 0; transform: translateY(14px) scale(.65); }
+              to { opacity: 1; transform: translateY(0) scale(1); }
+            }
+            @keyframes bandIn {
+              from { opacity: 0; }
+              to { opacity: 1; }
+            }
+            @keyframes queryPulse {
+              0%, 100% { transform: scale(1); opacity: .8; }
+              50% { transform: scale(1.32); opacity: 1; }
+            }
+            @keyframes pointPop {
+              from { opacity: 0; transform: scale(.2); }
+              to { opacity: 1; transform: scale(1); }
+            }
+            @keyframes dataIn {
+              from { opacity: 0; transform: translateX(16px); }
+              to { opacity: 1; transform: translateX(0); }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+              .semanticLayer, .algorithmRow, .observation, .densityContour,
+              .boundaryPath, .uncertaintyBand, .queryRing, .mutationBranch,
+              .syntheticPoint, .expansionBand, .datasetCard {
+                animation: none !important;
+                transition: none !important;
+              }
+            }
+            @media print {
+              .semanticLayer, .algorithmRow {
+                opacity: 1 !important;
+                filter: none !important;
+                animation: none !important;
+                transition: none !important;
+              }
+            }
+          </style>
+        </defs>
+
+        <!-- Header -->
+        <rect x="0" y="0" width="1800" height="116" fill="url(#headerWash)"/>
+        <line x1="42" y1="115" x2="1758" y2="115" stroke="#d8d2c5"/>
+        <text x="50" y="34" class="kicker">EVOFORGE &middot; ACTIVE CAPABILITY-BOUNDARY LEARNING</text>
+        <text x="50" y="76" class="title">Identify, query, and iteratively expand an agent's capability boundary</text>
+        <text x="50" y="102" class="subtitle">A learned scenario space replaces static failure buckets; every synthetic probe is executed before it can update the boundary or training set.</text>
+
+        <!-- Walkthrough status -->
+        <g transform="translate(400,132)">
+          <rect id="statusBox" width="1000" height="48" rx="24" fill="#f7f4ec" stroke="#d8d2c5"/>
+          <circle id="statusDot" cx="27" cy="24" r="7" fill="#2864dc"/>
+          <text id="statusText" x="47" y="29" class="body">Press “Play boundary loop” or “Next step”; the static view shows two complete expansion iterations.</text>
+        </g>
+
+        <!-- Main plot card -->
+        <g filter="url(#shadow)">
+          <rect x="40" y="205" width="1190" height="700" rx="24" fill="#fffefa" stroke="#cfd3db" stroke-width="1.7"/>
+        </g>
+        <text x="66" y="239" class="panelTitle">Learned scenario space and evolving capability boundary</text>
+        <text x="66" y="261" class="small">z = E_theta(trajectory semantics, tool path, environment state); axes are learned coordinates, not hand-authored difficulty labels.</text>
+
+        <!-- Plot background -->
+        <rect x="104" y="285" width="1080" height="540" rx="17" fill="url(#capabilityField)" stroke="#d8d2c5"/>
+        <rect x="104" y="285" width="1080" height="540" rx="17" fill="url(#grid)"/>
+
+        <!-- Target support contour -->
+        <path d="M178 753 C133 663 154 480 278 365 C403 249 642 291 774 310 C946 335 1138 432 1149 597 C1161 770 982 804 800 800 C594 797 265 829 178 753 Z"
+              fill="none" stroke="#9ca5b5" stroke-width="2" stroke-dasharray="5 6"/>
+        <text x="957" y="805" class="tiny">target scenario support</text>
+
+        <!-- Axes -->
+        <line x1="126" y1="805" x2="1158" y2="805" stroke="#59657a" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+        <line x1="126" y1="805" x2="126" y2="305" stroke="#59657a" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+        <text x="642" y="846" text-anchor="middle" class="axis">latent scenario coordinate z1</text>
+        <text x="-555" y="77" transform="rotate(-90)" text-anchor="middle" class="axis">latent scenario coordinate z2</text>
+        <text x="183" y="785" class="label" fill="#2f855a">higher success region</text>
+        <text x="947" y="326" class="label" fill="#b83f39">higher failure region</text>
+
+        <!-- Learned failure densities -->
+        <g id="layerDensity" class="semanticLayer">
+          <ellipse cx="810" cy="651" rx="180" ry="112" fill="url(#failureDensity)"/>
+          <ellipse cx="1000" cy="441" rx="151" ry="101" fill="url(#failureDensity)"/>
+          <ellipse class="densityContour" cx="810" cy="651" rx="125" ry="75" fill="none" stroke="#d9564f" stroke-width="2.3" opacity=".72"/>
+          <ellipse class="densityContour" cx="810" cy="651" rx="165" ry="101" fill="none" stroke="#d9564f" stroke-width="1.5" opacity=".42"/>
+          <ellipse class="densityContour" cx="1000" cy="441" rx="104" ry="66" fill="none" stroke="#d9564f" stroke-width="2.3" opacity=".72"/>
+          <ellipse class="densityContour" cx="1000" cy="441" rx="142" ry="94" fill="none" stroke="#d9564f" stroke-width="1.5" opacity=".42"/>
+          <g transform="translate(865,554)">
+            <rect width="190" height="36" rx="18" fill="#fff0ed" stroke="#efc1bc"/>
+            <text x="95" y="22" text-anchor="middle" class="tiny" fill="#b83f39">soft failure density q(c | z), not a static bucket</text>
+          </g>
+        </g>
+
+        <!-- Initial observations -->
+        <g id="layerObserved" class="semanticLayer">
+          <g class="observation"><circle cx="225" cy="744" r="9" fill="#2f855a"/><circle cx="225" cy="744" r="14" fill="none" stroke="#2f855a" opacity=".25"/></g>
+          <g class="observation"><circle cx="294" cy="697" r="9" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="350" cy="756" r="8" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="386" cy="648" r="9" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="453" cy="707" r="8" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="477" cy="600" r="9" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="558" cy="535" r="9" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="632" cy="475" r="8" fill="#2f855a"/></g>
+          <g class="observation"><circle cx="710" cy="398" r="9" fill="#2f855a"/></g>
+
+          <g class="observation"><circle cx="596" cy="742" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="680" cy="687" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="758" cy="727" r="8" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="773" cy="623" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="851" cy="670" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="867" cy="552" r="8" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="933" cy="491" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="1015" cy="453" r="9" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="1055" cy="375" r="8" fill="#d9564f"/></g>
+          <g class="observation"><circle cx="1102" cy="523" r="8" fill="#d9564f"/></g>
+
+          <g transform="translate(157,325)">
+            <rect width="220" height="62" rx="13" fill="#fffefa" stroke="#d8d2c5"/>
+            <circle cx="18" cy="21" r="6" fill="#2f855a"/>
+            <text x="32" y="25" class="tiny">successful executed trajectory</text>
+            <circle cx="18" cy="43" r="6" fill="#d9564f"/>
+            <text x="32" y="47" class="tiny">failed executed trajectory</text>
+          </g>
+        </g>
+
+        <!-- Initial uncertainty band and boundary -->
+        <g id="layerBoundary0" class="semanticLayer">
+          <path class="uncertaintyBand" d="M350 805 C420 741 476 693 528 626 C588 548 625 482 700 426 C770 374 820 327 860 285"
+                fill="none" stroke="#7658c9" stroke-width="72" stroke-linecap="round" opacity=".13"/>
+          <path class="boundaryPath" d="M350 805 C420 741 476 693 528 626 C588 548 625 482 700 426 C770 374 820 327 860 285"
+                fill="none" stroke="#7658c9" stroke-width="5" stroke-linecap="round" stroke-dasharray="10 7"/>
+          <text x="515" y="653" class="boundaryLabel" fill="#6548b6">B_pi(t)</text>
+          <g transform="translate(522,349)">
+            <rect width="254" height="54" rx="13" fill="#f2edff" stroke="#d5c9f2"/>
+            <text x="127" y="21" text-anchor="middle" class="label" fill="#6548b6">estimated capability boundary</text>
+            <text x="127" y="39" text-anchor="middle" class="tiny">threshold proximity + local sensitivity</text>
+          </g>
+          <path d="M650 402 L681 425" stroke="#7658c9" stroke-width="1.8" marker-end="url(#arrowPurple)"/>
+        </g>
+
+        <!-- First boundary acquisition -->
+        <g id="layerQueries0" class="semanticLayer">
+          <g>
+            <circle class="queryRing" cx="457" cy="704" r="18" fill="none" stroke="#2864dc" stroke-width="4"/>
+            <circle cx="457" cy="704" r="6" fill="#2864dc"/>
+          </g>
+          <g>
+            <circle class="queryRing" cx="573" cy="565" r="18" fill="none" stroke="#2864dc" stroke-width="4"/>
+            <circle cx="573" cy="565" r="6" fill="#2864dc"/>
+          </g>
+          <g>
+            <circle class="queryRing" cx="696" cy="430" r="18" fill="none" stroke="#2864dc" stroke-width="4"/>
+            <circle cx="696" cy="430" r="6" fill="#2864dc"/>
+          </g>
+          <g>
+            <circle class="queryRing" cx="817" cy="327" r="18" fill="none" stroke="#2864dc" stroke-width="4"/>
+            <circle cx="817" cy="327" r="6" fill="#2864dc"/>
+          </g>
+          <g transform="translate(365,521)">
+            <rect width="208" height="40" rx="12" fill="#eaf1ff" stroke="#bfd0f0"/>
+            <text x="104" y="17" text-anchor="middle" class="label" fill="#2864dc">active boundary queries</text>
+            <text x="104" y="32" text-anchor="middle" class="tiny">maximize information gain + impact</text>
+          </g>
+          <path d="M522 561 L565 567" stroke="#2864dc" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+        </g>
+
+        <!-- First synthetic probes -->
+        <g id="layerSynthetic0" class="semanticLayer">
+          <path class="mutationBranch" d="M573 565 L526 524 M573 565 L625 533 M573 565 L535 612 M573 565 L627 606"
+                fill="none" stroke="#16877c" stroke-width="2.4"/>
+          <path class="mutationBranch" d="M696 430 L656 390 M696 430 L748 401 M696 430 L660 475 M696 430 L754 469"
+                fill="none" stroke="#16877c" stroke-width="2.4"/>
+
+          <g class="syntheticPoint"><circle cx="526" cy="524" r="8" fill="#2f855a"/><text x="510" y="512" class="tiny">&delta;1</text></g>
+          <g class="syntheticPoint"><circle cx="625" cy="533" r="8" fill="#d9564f"/><text x="634" y="522" class="tiny">&delta;2</text></g>
+          <g class="syntheticPoint"><circle cx="535" cy="612" r="8" fill="#2f855a"/></g>
+          <g class="syntheticPoint"><circle cx="627" cy="606" r="8" fill="#d9564f"/></g>
+          <g class="syntheticPoint"><circle cx="656" cy="390" r="8" fill="#2f855a"/></g>
+          <g class="syntheticPoint"><circle cx="748" cy="401" r="8" fill="#d9564f"/></g>
+          <g class="syntheticPoint"><circle cx="660" cy="475" r="8" fill="#2f855a"/></g>
+          <g class="syntheticPoint"><circle cx="754" cy="469" r="8" fill="#d9564f"/></g>
+
+          <g transform="translate(686,758)">
+            <rect width="258" height="42" rx="12" fill="#e9f7f3" stroke="#b8ded6"/>
+            <text x="129" y="18" text-anchor="middle" class="label" fill="#16877c">controlled local probes around z*</text>
+            <text x="129" y="34" text-anchor="middle" class="tiny">execute each probe; assign outcomes from evidence</text>
+          </g>
+        </g>
+
+        <!-- First expansion -->
+        <g id="layerExpansion1" class="semanticLayer">
+          <path class="expansionBand"
+                d="M350 805 C420 741 476 693 528 626 C588 548 625 482 700 426 C770 374 820 327 860 285
+                   L980 285 C940 330 899 379 820 438 C746 493 692 557 625 627 C560 696 500 749 430 805 Z"
+                fill="#2f855a" opacity=".13"/>
+          <path class="boundaryPath" d="M430 805 C500 749 560 696 625 627 C692 557 746 493 820 438 C899 379 940 330 980 285"
+                fill="none" stroke="#2f855a" stroke-width="5" stroke-linecap="round"/>
+          <text x="660" y="635" class="boundaryLabel" fill="#2f855a">B_pi(t+1)</text>
+          <path d="M556 672 L615 635" stroke="#2f855a" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+          <text x="504" y="690" class="tiny" fill="#2f855a">measured outward shift after remediation</text>
+        </g>
+
+        <!-- Second iteration queries and probes -->
+        <g id="layerQueries1" class="semanticLayer">
+          <circle class="queryRing" cx="626" cy="626" r="17" fill="none" stroke="#b67818" stroke-width="4"/>
+          <circle cx="626" cy="626" r="6" fill="#b67818"/>
+          <circle class="queryRing" cx="819" cy="439" r="17" fill="none" stroke="#b67818" stroke-width="4"/>
+          <circle cx="819" cy="439" r="6" fill="#b67818"/>
+          <circle class="queryRing" cx="939" cy="331" r="17" fill="none" stroke="#b67818" stroke-width="4"/>
+          <circle cx="939" cy="331" r="6" fill="#b67818"/>
+        </g>
+
+        <g id="layerSynthetic1" class="semanticLayer">
+          <path class="mutationBranch" d="M819 439 L780 399 M819 439 L872 411 M819 439 L784 484 M819 439 L875 478"
+                fill="none" stroke="#b67818" stroke-width="2.3"/>
+          <g class="syntheticPoint"><circle cx="780" cy="399" r="8" fill="#2f855a"/></g>
+          <g class="syntheticPoint"><circle cx="872" cy="411" r="8" fill="#d9564f"/></g>
+          <g class="syntheticPoint"><circle cx="784" cy="484" r="8" fill="#2f855a"/></g>
+          <g class="syntheticPoint"><circle cx="875" cy="478" r="8" fill="#d9564f"/></g>
+        </g>
+
+        <!-- Second expansion -->
+        <g id="layerExpansion2" class="semanticLayer">
+          <path class="expansionBand"
+                d="M430 805 C500 749 560 696 625 627 C692 557 746 493 820 438 C899 379 940 330 980 285
+                   L1088 285 C1045 337 1000 388 930 449 C861 508 805 573 735 642 C668 708 606 758 530 805 Z"
+                fill="#2864dc" opacity=".09"/>
+          <path class="boundaryPath" d="M530 805 C606 758 668 708 735 642 C805 573 861 508 930 449 C1000 388 1045 337 1088 285"
+                fill="none" stroke="#2864dc" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="12 6"/>
+          <text x="797" y="650" class="boundaryLabel" fill="#2864dc">B_pi(t+2)</text>
+        </g>
+
+        <!-- Dataset cards -->
+        <g id="layerDatasets" class="semanticLayer">
+          <g class="datasetCard" transform="translate(972,698)">
+            <rect width="185" height="52" rx="12" fill="#f2edff" stroke="#d5c9f2"/>
+            <text x="92.5" y="21" text-anchor="middle" class="label" fill="#6548b6">D_query</text>
+            <text x="92.5" y="38" text-anchor="middle" class="tiny">all executed probes update B_pi</text>
+          </g>
+          <g class="datasetCard" transform="translate(972,758)">
+            <rect width="185" height="52" rx="12" fill="#edf8f0" stroke="#c5dfcb"/>
+            <text x="92.5" y="21" text-anchor="middle" class="label" fill="#2f855a">D_train</text>
+            <text x="92.5" y="38" text-anchor="middle" class="tiny">grounded failures teach correction</text>
+          </g>
+        </g>
+
+        <!-- Boundary legend -->
+        <g transform="translate(148,853)">
+          <line x1="0" y1="0" x2="35" y2="0" stroke="#7658c9" stroke-width="5" stroke-dasharray="8 6"/>
+          <text x="45" y="4" class="tiny">initial boundary</text>
+          <line x1="155" y1="0" x2="190" y2="0" stroke="#2f855a" stroke-width="5"/>
+          <text x="200" y="4" class="tiny">after update 1</text>
+          <line x1="312" y1="0" x2="347" y2="0" stroke="#2864dc" stroke-width="5" stroke-dasharray="10 5"/>
+          <text x="357" y="4" class="tiny">after update 2</text>
+          <circle cx="505" cy="0" r="6" fill="#2864dc"/>
+          <text x="518" y="4" class="tiny">acquired query</text>
+          <circle cx="635" cy="0" r="6" fill="#16877c"/>
+          <text x="648" y="4" class="tiny">executed synthetic probe</text>
+        </g>
+
+        <!-- Algorithm panel -->
+        <g filter="url(#shadow)">
+          <rect x="1260" y="205" width="500" height="700" rx="24" fill="#fbf9f4" stroke="#d8d2c5" stroke-width="1.7"/>
+        </g>
+        <text x="1286" y="239" class="panelTitle">Iterative boundary-learning algorithm</text>
+        <text x="1286" y="261" class="small">The 2D view is explanatory; estimation operates in the learned latent space.</text>
+
+        <g id="row1" class="algorithmRow">
+          <rect x="1284" y="282" width="452" height="82" rx="14" fill="#fff7df" stroke="#ead6a8"/>
+          <circle cx="1310" cy="307" r="15" fill="#b67818"/><text x="1310" y="307" class="stepNo">1</text>
+          <text x="1336" y="309" class="label">Learn failure geometry</text>
+          <text x="1302" y="333" class="mono">z_i = E_theta(tau_i);  q(c | z_i)</text>
+          <text x="1302" y="351" class="tiny">soft density regions; signatures provide weak supervision only</text>
+        </g>
+
+        <g id="row2" class="algorithmRow">
+          <rect x="1284" y="374" width="452" height="112" rx="14" fill="#f2edff" stroke="#d5c9f2"/>
+          <circle cx="1310" cy="399" r="15" fill="#7658c9"/><text x="1310" y="399" class="stepNo">2</text>
+          <text x="1336" y="401" class="label">Estimate the capability boundary</text>
+          <text x="1302" y="425" class="mono">p_t(z) = P_pi_t(success | z)</text>
+          <text x="1302" y="445" class="mono">B_t = {z: |p_t(z)-eta| &le; eps  OR  S_local(z) &ge; s0}</text>
+          <text x="1302" y="465" class="tiny">U_beh + U_epi quantify where B_t is unstable or under-supported</text>
+        </g>
+
+        <g id="row3" class="algorithmRow">
+          <rect x="1284" y="496" width="452" height="82" rx="14" fill="#eaf1ff" stroke="#c2d1ee"/>
+          <circle cx="1310" cy="521" r="15" fill="#2864dc"/><text x="1310" y="521" class="stepNo">3</text>
+          <text x="1336" y="523" class="label">Acquire informative boundary queries</text>
+          <text x="1302" y="547" class="mono">z* = argmax_z [ information_gain(B_t) + impact - cost ]</text>
+          <text x="1302" y="565" class="tiny">uncertainty refines the boundary; risk prioritizes repair</text>
+        </g>
+
+        <g id="row4" class="algorithmRow">
+          <rect x="1284" y="588" width="452" height="104" rx="14" fill="#e9f7f3" stroke="#b8ded6"/>
+          <circle cx="1310" cy="613" r="15" fill="#16877c"/><text x="1310" y="613" class="stepNo">4</text>
+          <text x="1336" y="615" class="label">Generate and execute local counterfactuals</text>
+          <text x="1302" y="639" class="mono">z' = z* + delta_m,  m in controlled mutation operators</text>
+          <text x="1302" y="659" class="tiny">D_query: every executed probe updates p_t, U, and B_t</text>
+          <text x="1302" y="677" class="tiny">D_train: grounded failures receive quality-gated corrections</text>
+        </g>
+
+        <g id="row5" class="algorithmRow">
+          <rect x="1284" y="702" width="452" height="82" rx="14" fill="#edf8f0" stroke="#c5dfcb"/>
+          <circle cx="1310" cy="727" r="15" fill="#2f855a"/><text x="1310" y="727" class="stepNo">5</text>
+          <text x="1336" y="729" class="label">Update the agent and re-estimate</text>
+          <text x="1302" y="753" class="mono">pi_(t+1) = Update(pi_t, D_train);  re-run D_query</text>
+          <text x="1302" y="771" class="tiny">the next boundary is inferred from new executions, not assumed</text>
+        </g>
+
+        <g id="row6" class="algorithmRow">
+          <rect x="1284" y="794" width="452" height="88" rx="14" fill="#fffefa" stroke="#bdccec"/>
+          <circle cx="1310" cy="819" r="15" fill="#2864dc"/><text x="1310" y="819" class="stepNo">6</text>
+          <text x="1336" y="821" class="label">Measure expansion and repeat</text>
+          <text x="1302" y="845" class="mono">Delta M = sum_z w(z) [p_(t+1)(z) - p_t(z)]</text>
+          <text x="1302" y="864" class="tiny">require positive fixed-support mass without safe-region regressions</text>
+        </g>
+
+        <line x1="42" y1="940" x2="1758" y2="940" stroke="#d8d2c5"/>
+        <text x="50" y="963" class="tiny">Scientific distinction: uncertainty helps localize and qualify the boundary; capability expansion is claimed only from executed post-update outcomes on frozen support.</text>
+        <text x="1750" y="963" text-anchor="end" class="tiny">The displayed 2D projection is explanatory; no geometric area claim is made in arbitrary embedding coordinates.</text>
+      </svg>
+
+      <figcaption>
+        <b>Figure 1.</b>
+        <span>
+          EvoForge represents agent trajectories in a learned scenario space and estimates the
+          capability boundary as a success-probability level set augmented by local perturbation
+          sensitivity. Behavioral and epistemic uncertainty determine where that boundary is
+          unstable or weakly supported. The acquisition rule queries informative boundary locations,
+          generates controlled local counterfactuals, and executes every candidate. Executed probes
+          update the boundary estimate; grounded failures become corrective synthetic data. After
+          remediation, the boundary is re-estimated and expansion is measured on frozen weighted
+          support rather than by geometric area in the visualization.
+        </span>
+      </figcaption>
+    </figure>
+    <p class="note">Use “Next step” to present the causal loop; the exported SVG is the complete static manuscript figure.</p>
+  </main>
+
+  <script>
+    const svg = document.getElementById("boundaryFigure");
+    const playButton = document.getElementById("playButton");
+    const nextButton = document.getElementById("nextButton");
+    const resetButton = document.getElementById("resetButton");
+    const statusBox = document.getElementById("statusBox");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+
+    const steps = [
+      {
+        layers: ["layerObserved", "layerDensity"],
+        row: "row1",
+        color: "#b67818",
+        fill: "#fff7df",
+        text: "Step 1/6 — Embed executed trajectories and infer soft failure-density regions; no deterministic cluster box defines the geometry."
+      },
+      {
+        layers: ["layerObserved", "layerDensity", "layerBoundary0"],
+        row: "row2",
+        color: "#7658c9",
+        fill: "#f2edff",
+        text: "Step 2/6 — Repeated rollouts estimate the success field; threshold proximity, sensitivity, and uncertainty identify the current capability boundary."
+      },
+      {
+        layers: ["layerObserved", "layerDensity", "layerBoundary0", "layerQueries0"],
+        row: "row3",
+        color: "#2864dc",
+        fill: "#eaf1ff",
+        text: "Step 3/6 — Acquire boundary locations expected to reduce uncertainty or expose high-impact failures under the evaluation budget."
+      },
+      {
+        layers: ["layerObserved", "layerBoundary0", "layerQueries0", "layerSynthetic0", "layerDatasets"],
+        row: "row4",
+        color: "#16877c",
+        fill: "#e9f7f3",
+        text: "Step 4/6 — Generate controlled counterfactuals around acquired points and execute all of them; outcomes update D_query and grounded failures enter D_train."
+      },
+      {
+        layers: ["layerObserved", "layerBoundary0", "layerSynthetic0", "layerDatasets", "layerExpansion1"],
+        row: "row5",
+        color: "#2f855a",
+        fill: "#edf8f0",
+        text: "Step 5/6 — Remediate the agent with D_train, re-execute the probes, and infer B_pi(t+1) from observed outcomes."
+      },
+      {
+        layers: ["layerObserved", "layerBoundary0", "layerExpansion1", "layerQueries1", "layerSynthetic1", "layerExpansion2", "layerDatasets"],
+        row: "row6",
+        color: "#2864dc",
+        fill: "#eaf1ff",
+        text: "Step 6/6 — Query the new boundary and repeat; claim expansion only when weighted frozen-support success improves without regressions."
+      }
+    ];
+
+    let index = -1;
+    let timer = null;
+    let playing = false;
+
+    function clearActive() {
+      svg.querySelectorAll(".semanticLayer.active,.algorithmRow.active").forEach(
+        element => element.classList.remove("active")
+      );
+    }
+
+    function showStep(nextIndex) {
+      clearActive();
+      index = nextIndex;
+      const step = steps[index];
+      svg.classList.add("walkthrough");
+      void svg.getBoundingClientRect();
+      step.layers.forEach(id => document.getElementById(id).classList.add("active"));
+      document.getElementById(step.row).classList.add("active");
+      statusText.textContent = step.text;
+      statusDot.setAttribute("fill", step.color);
+      statusBox.setAttribute("fill", step.fill);
+      statusBox.setAttribute("stroke", step.color);
+    }
+
+    function finish() {
+      playing = false;
+      clearTimeout(timer);
+      timer = null;
+      clearActive();
+      svg.classList.remove("walkthrough");
+      statusText.textContent = "Complete — the static view shows the initial boundary and two evidence-driven outward updates.";
+      statusDot.setAttribute("fill", "#2f855a");
+      statusBox.setAttribute("fill", "#edf8f0");
+      statusBox.setAttribute("stroke", "#2f855a");
+      playButton.textContent = "Replay boundary loop";
+    }
+
+    function scheduleNext() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!playing) return;
+        if (index >= steps.length - 1) {
+          finish();
+          return;
+        }
+        showStep(index + 1);
+        scheduleNext();
+      }, 3600);
+    }
+
+    function play() {
+      if (playing) {
+        playing = false;
+        clearTimeout(timer);
+        timer = null;
+        playButton.textContent = "Resume boundary loop";
+        return;
+      }
+      playing = true;
+      if (index < 0 || index >= steps.length - 1 || !svg.classList.contains("walkthrough")) {
+        showStep(0);
+      }
+      playButton.textContent = "Pause boundary loop";
+      scheduleNext();
+    }
+
+    function next() {
+      playing = false;
+      clearTimeout(timer);
+      timer = null;
+      if (index >= steps.length - 1) {
+        finish();
+        return;
+      }
+      showStep(index + 1);
+      playButton.textContent = "Resume boundary loop";
+    }
+
+    function reset() {
+      playing = false;
+      clearTimeout(timer);
+      timer = null;
+      index = -1;
+      clearActive();
+      svg.classList.remove("walkthrough");
+      statusText.textContent = "Press “Play boundary loop” or “Next step”; the static view shows two complete expansion iterations.";
+      statusDot.setAttribute("fill", "#2864dc");
+      statusBox.setAttribute("fill", "#f7f4ec");
+      statusBox.setAttribute("stroke", "#d8d2c5");
+      playButton.textContent = "Play boundary loop";
+    }
+
+    playButton.addEventListener("click", play);
+    nextButton.addEventListener("click", next);
+    resetButton.addEventListener("click", reset);
+
+    document.getElementById("downloadButton").addEventListener("click", () => {
+      const clone = svg.cloneNode(true);
+      clone.classList.remove("walkthrough");
+      clone.querySelectorAll(".active").forEach(element => element.classList.remove("active"));
+      const cloneStatus = clone.querySelector("#statusText");
+      if (cloneStatus) {
+        cloneStatus.textContent = "Static overview: estimate B_pi(t) → query → execute probes → remediate → re-estimate B_pi(t+1).";
+      }
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      const source = new XMLSerializer().serializeToString(clone);
+      const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "evoforge-iterative-capability-boundary.svg";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>

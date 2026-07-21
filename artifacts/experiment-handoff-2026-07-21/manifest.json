@@ -1,0 +1,122 @@
+{
+  "created_at": "2026-07-21",
+  "transfer_archive": {
+    "reconstructed_filename": "evoforge-experiment-transfer-2026-07-21.tar.gz",
+    "parts": [
+      "evoforge-experiment-transfer-2026-07-21.tar.gz.part-aa",
+      "evoforge-experiment-transfer-2026-07-21.tar.gz.part-ab"
+    ],
+    "sha256": "717705a7087c8a626ec8befa7ee63215c4e31d91a5222008acbcadc65233587f"
+  },
+  "repository": {
+    "name": "lhenry15/evoforge",
+    "branch": "main",
+    "commit": "78800bfbbfd6c75cd3218b59b6846d477f38da13",
+    "clean_worktree": true
+  },
+  "tau2_source": {
+    "version": "1.0.1",
+    "commit": "cf71a8070269883e38a365ffa85f78f46844c1f4",
+    "source_sha256": "d9544d46fce4fc6719aad5dcc78f1aee9e5517487c4d3c43ea9951772cecea51"
+  },
+  "local_model": {
+    "name": "qwen3.5:9b",
+    "litellm_model": "ollama/qwen3.5:9b",
+    "digest": "6488c96fa5faab64bb65cbd30d4289e20e6130ef535a93ef9a49f42eda893ea7",
+    "temperature": 0.7,
+    "max_tokens": 1024,
+    "max_agent_turns": 15,
+    "thinking_disabled": true
+  },
+  "experiments": {
+    "refund_frontier_qwen_v2": {
+      "units": 750,
+      "successful_units": 750,
+      "pilot_observations": 150,
+      "future_observations": 600,
+      "failure_risk": {
+        "auroc": 0.7130038873209437,
+        "average_precision": 0.8126740794750273,
+        "brier": 0.1775,
+        "ece": 0.0516
+      },
+      "behavioral_uncertainty": {
+        "auroc": 0.6054369242238671,
+        "average_precision": 0.7804382084476871,
+        "brier": 0.2117,
+        "ece": 0.1538
+      },
+      "frontier_score": {
+        "auroc": 0.6395175461952181,
+        "average_precision": 0.8101576010876957,
+        "brier": 0.1997,
+        "ece": 0.1142
+      }
+    },
+    "tau2_frontier_qwen_v4b": {
+      "protocol_version": "tau2-frontier-qwen35-v4",
+      "protocol_digest": "305a6740c321d0c7ab731f3ac761f354b80ee29fb68e214b79bb1633f79e02bb",
+      "manifest_digest": "a955b1ea2cb3591e0dc85b90ff01455526ad995a34156ff6fea63bb8d56f3237",
+      "units": 320,
+      "successful_units": 320,
+      "failed_units": 0,
+      "timed_out_units": 0,
+      "nodes": 32,
+      "pilot_rollouts_per_node": 3,
+      "future_rollouts_per_node": 7,
+      "pass_rates": {
+        "retail": {
+          "calibration": 0.0,
+          "future": 0.03571428571428571
+        },
+        "airline": {
+          "calibration": 0.35714285714285715,
+          "future": 0.9285714285714286
+        }
+      },
+      "airline_prediction": {
+        "failure_risk_auroc": 0.8365384615384616,
+        "frontier_score_auroc": 0.7860576923076923,
+        "risk_plus_frontier_auroc": 0.7860576923076923
+      },
+      "pooled_prediction": {
+        "failure_risk_auroc": 0.9827586206896551,
+        "frontier_score_auroc": 0.8855363984674329,
+        "risk_plus_frontier_auroc": 0.9794061302681992
+      }
+    }
+  },
+  "scientific_conclusion": {
+    "supported": [
+      "Exact-support real-agent execution is reliable.",
+      "Failure risk predicts future airline failures.",
+      "Airline contains stable-success, mixed-boundary, and stable-failure regimes.",
+      "The mixed airline task receives the highest frontier score."
+    ],
+    "not_supported": [
+      "The current frontier score improves prediction beyond failure risk.",
+      "Pooled tau2 performance demonstrates within-domain boundary detection.",
+      "Native tau2 tasks provide controlled frontier geometry.",
+      "Retail provides a non-degenerate calibration sample."
+    ]
+  },
+  "api_migration": {
+    "new_protocol_required": true,
+    "recommended_protocol_version": "tau2-frontier-api-v1",
+    "current_blockers": [
+      "Protocol construction and unit validation require an Ollama model digest.",
+      "The endpoint field is Ollama-specific.",
+      "think=false is sent unconditionally.",
+      "Agent, user, and evaluator share one model.",
+      "Provider credential environment variables are not explicitly inherited.",
+      "Provider request IDs, token cost, and rate-limit metadata are not recorded."
+    ]
+  },
+  "artifacts": {
+    "handoff_markdown": "evoforge-experiment-handoff-2026-07-21.md",
+    "findings_dashboard": "tau2-frontier-findings-dashboard.html",
+    "algorithm_figure": "evoforge-neurips-algorithm-figure.html",
+    "tau2_run": "tau2-frontier-qwen35-longrun-v4b",
+    "refund_run": "refund-frontier-qwen35-longrun-v2"
+  }
+}
