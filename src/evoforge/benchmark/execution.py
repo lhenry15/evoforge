@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-import fcntl
 from hashlib import sha256
 import json
 import math
@@ -26,6 +25,36 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Optional, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+else:
+    import fcntl
+
+
+def _lock_file(handle: Any) -> None:
+    if os.name == "nt":
+        handle.seek(0)
+        if os.fstat(handle.fileno()).st_size == 0:
+            handle.write("\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise BlockingIOError from exc
+        return
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_file(handle: Any) -> None:
+    if os.name == "nt":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _utc_now() -> str:
@@ -51,6 +80,7 @@ def _sha256_file(path: Path) -> str:
 
 _DEFAULT_INHERITED_ENV_KEYS = [
     "ALL_PROXY",
+    "APPDATA",
     "CONDA_PREFIX",
     "CURL_CA_BUNDLE",
     "DYLD_LIBRARY_PATH",
@@ -61,17 +91,21 @@ _DEFAULT_INHERITED_ENV_KEYS = [
     "LC_ALL",
     "LC_CTYPE",
     "LD_LIBRARY_PATH",
+    "LOCALAPPDATA",
     "NO_PROXY",
     "PATH",
     "PYTHONPATH",
     "REQUESTS_CA_BUNDLE",
     "SSL_CERT_DIR",
     "SSL_CERT_FILE",
+    "SYSTEMROOT",
     "TEMP",
     "TMP",
     "TMPDIR",
     "TZ",
+    "USERPROFILE",
     "VIRTUAL_ENV",
+    "WINDIR",
 ]
 
 
@@ -1027,6 +1061,11 @@ class ResumableExperimentRunner:
         process: subprocess.Popen[bytes] | None = None
         timed_out = False
         containment_breach = False
+        process_group_options = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if os.name == "nt"
+            else {"start_new_session": True}
+        )
         try:
             process = subprocess.Popen(
                 wrapper_argv,
@@ -1034,9 +1073,9 @@ class ResumableExperimentRunner:
                 env=environment,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                start_new_session=True,
+                **process_group_options,
             )
-            self._acknowledge_wrapper(journal_path, process)
+            process_group_id = self._acknowledge_wrapper(journal_path, process)
             if process.stdout is None or process.stderr is None:
                 raise RuntimeError("Subprocess output pipes were not created.")
             timed_out, containment_breach = self._capture_process_output(
@@ -1044,6 +1083,7 @@ class ResumableExperimentRunner:
                 stdout_capture,
                 stderr_capture,
                 started_monotonic + unit.timeout_seconds,
+                process_group_id,
             )
         except (OSError, RuntimeError) as exc:
             if process is not None:
@@ -1164,20 +1204,24 @@ class ResumableExperimentRunner:
         self,
         path: Path,
         process: subprocess.Popen[bytes],
-    ) -> None:
+    ) -> int:
         deadline = time.monotonic() + min(5.0, self.terminate_grace_seconds + 1.0)
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError(
                     "Attempt wrapper exited before acknowledging containment."
                 )
-            journal = self._load_journal(path)
+            try:
+                journal = self._load_journal(path)
+            except OSError:
+                time.sleep(0.01)
+                continue
             if (
                 journal.state == "running"
-                and journal.pid == process.pid
-                and journal.process_group_id == process.pid
+                and journal.pid is not None
+                and journal.process_group_id == journal.pid
             ):
-                process_start_token = self._process_start_token(process.pid)
+                process_start_token = self._process_start_token(journal.pid)
                 if process_start_token is None:
                     raise RuntimeError(
                         "Could not verify the attempt wrapper process identity."
@@ -1193,7 +1237,7 @@ class ResumableExperimentRunner:
                     path,
                     acknowledged.model_dump(mode="json"),
                 )
-                return
+                return journal.pid
             time.sleep(0.01)
         raise RuntimeError("Attempt wrapper did not become ready in time.")
 
@@ -1203,9 +1247,18 @@ class ResumableExperimentRunner:
         stdout_capture: _StreamCapture,
         stderr_capture: _StreamCapture,
         deadline: float,
+        process_group_id: int,
     ) -> tuple[bool, bool]:
         if process.stdout is None or process.stderr is None:
             raise RuntimeError("Subprocess output pipes were not created.")
+        if os.name == "nt":
+            return self._capture_process_output_windows(
+                process,
+                stdout_capture,
+                stderr_capture,
+                deadline,
+                process_group_id,
+            )
         timed_out = False
         containment_breach = False
         selector = selectors.DefaultSelector()
@@ -1238,11 +1291,11 @@ class ResumableExperimentRunner:
                     timed_out = now >= deadline and not (
                         capture_failed or output_overflow
                     )
-                    self._terminate_process_group(process.pid, process)
+                    self._terminate_process_group(process_group_id, process)
                     cleanup_deadline = time.monotonic() + self.terminate_grace_seconds
                 elif not process_running and cleanup_deadline is None:
                     process.wait()
-                    self._terminate_process_group(process.pid)
+                    self._terminate_process_group(process_group_id)
                     cleanup_deadline = time.monotonic() + self.terminate_grace_seconds
 
                 for key, _ in selector.select(timeout=self._POLL_SECONDS):
@@ -1299,8 +1352,90 @@ class ResumableExperimentRunner:
                 if not stream.closed:
                     stream.close()
         if process.poll() is None:
-            self._terminate_process_group(process.pid, process)
+            self._terminate_process_group(process_group_id, process)
         process.wait()
+        return timed_out, containment_breach
+
+    def _capture_process_output_windows(
+        self,
+        process: subprocess.Popen[bytes],
+        stdout_capture: _StreamCapture,
+        stderr_capture: _StreamCapture,
+        deadline: float,
+        process_group_id: int,
+    ) -> tuple[bool, bool]:
+        if process.stdout is None or process.stderr is None:
+            raise RuntimeError("Subprocess output pipes were not created.")
+        streams = {
+            process.stdout: stdout_capture,
+            process.stderr: stderr_capture,
+        }
+
+        def capture_stream(stream: BinaryIO, capture: _StreamCapture) -> None:
+            try:
+                with capture.path.open("ab") as output:
+                    while True:
+                        chunk = stream.read(64 * 1024)
+                        if not chunk:
+                            break
+                        capture.bytes_seen += len(chunk)
+                        remaining = max(0, capture.limit_bytes - output.tell())
+                        if remaining:
+                            output.write(chunk[:remaining])
+                        if len(chunk) > remaining:
+                            capture.overflow = True
+                    output.flush()
+                    os.fsync(output.fileno())
+            except (OSError, ValueError) as exc:
+                capture.error = f"Could not capture subprocess output: {exc}"
+            finally:
+                stream.close()
+
+        readers = [
+            threading.Thread(
+                target=capture_stream,
+                args=(stream, capture),
+                daemon=True,
+            )
+            for stream, capture in streams.items()
+        ]
+        for reader in readers:
+            reader.start()
+
+        timed_out = False
+        while process.poll() is None:
+            capture_failed = any(
+                capture.error is not None for capture in streams.values()
+            )
+            output_overflow = any(
+                capture.overflow for capture in streams.values()
+            )
+            if capture_failed or output_overflow or time.monotonic() >= deadline:
+                timed_out = time.monotonic() >= deadline and not (
+                    capture_failed or output_overflow
+                )
+                self._terminate_process_group(process_group_id, process)
+                break
+            time.sleep(self._POLL_SECONDS)
+        process.wait()
+        self._terminate_process_group(process_group_id)
+
+        containment_breach = False
+        cleanup_deadline = time.monotonic() + self.terminate_grace_seconds
+        for reader in readers:
+            reader.join(max(0.0, cleanup_deadline - time.monotonic()))
+        for stream, capture, reader in zip(
+            streams.keys(),
+            streams.values(),
+            readers,
+        ):
+            if reader.is_alive():
+                capture.error = (
+                    "A descendant retained an output pipe after "
+                    "process-tree cleanup."
+                )
+                containment_breach = True
+                stream.close()
         return timed_out, containment_breach
 
     def _parse_json_payload(self, stdout_path: Path) -> tuple[Any, Optional[str]]:
@@ -1488,7 +1623,7 @@ class ResumableExperimentRunner:
             time.sleep(0.05)
         self._signal_process_group(
             process_group_id,
-            signal.SIGKILL,
+            getattr(signal, "SIGKILL", signal.SIGTERM),
             process,
         )
 
@@ -1498,6 +1633,22 @@ class ResumableExperimentRunner:
         signal_number: signal.Signals,
         process: subprocess.Popen[bytes] | None,
     ) -> bool:
+        if os.name == "nt":
+            if process is not None and process.poll() is not None:
+                return False
+            completed = subprocess.run(
+                [
+                    "taskkill",
+                    "/PID",
+                    str(process_group_id),
+                    "/T",
+                    "/F",
+                ],
+                check=False,
+                capture_output=True,
+                timeout=5.0,
+            )
+            return completed.returncode == 0
         for retry in range(3):
             try:
                 os.killpg(process_group_id, signal_number)
@@ -1514,6 +1665,41 @@ class ResumableExperimentRunner:
 
     @staticmethod
     def _process_group_exists(process_group_id: int) -> bool:
+        if os.name == "nt":
+            process_query_limited_information = 0x1000
+            still_active = 259
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [
+                wintypes.DWORD,
+                wintypes.BOOL,
+                wintypes.DWORD,
+            ]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [
+                wintypes.HANDLE,
+                wintypes.LPDWORD,
+            ]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(
+                process_query_limited_information,
+                False,
+                process_group_id,
+            )
+            if not handle:
+                return False
+            try:
+                exit_code = wintypes.DWORD()
+                return bool(
+                    kernel32.GetExitCodeProcess(
+                        handle,
+                        ctypes.byref(exit_code),
+                    )
+                    and exit_code.value == still_active
+                )
+            finally:
+                kernel32.CloseHandle(handle)
         try:
             os.killpg(process_group_id, 0)
         except ProcessLookupError:
@@ -1524,6 +1710,49 @@ class ResumableExperimentRunner:
 
     @staticmethod
     def _process_start_token(pid: int) -> Optional[str]:
+        if os.name == "nt":
+            process_query_limited_information = 0x1000
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [
+                wintypes.DWORD,
+                wintypes.BOOL,
+                wintypes.DWORD,
+            ]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetProcessTimes.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME),
+            ]
+            kernel32.GetProcessTimes.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(
+                process_query_limited_information,
+                False,
+                pid,
+            )
+            if not handle:
+                return None
+            try:
+                creation = wintypes.FILETIME()
+                exit_time = wintypes.FILETIME()
+                kernel_time = wintypes.FILETIME()
+                user_time = wintypes.FILETIME()
+                if not kernel32.GetProcessTimes(
+                    handle,
+                    ctypes.byref(creation),
+                    ctypes.byref(exit_time),
+                    ctypes.byref(kernel_time),
+                    ctypes.byref(user_time),
+                ):
+                    return None
+                ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+                return str(ticks)
+            finally:
+                kernel32.CloseHandle(handle)
         ps_path = shutil.which("ps")
         if ps_path is None:
             return None
@@ -1550,12 +1779,17 @@ class ResumableExperimentRunner:
             0o600,
         )
         handle = os.fdopen(descriptor, "r+", encoding="utf-8")
+        acquired = False
         try:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock_file(handle)
+                acquired = True
             except BlockingIOError:
-                handle.seek(0)
-                owner = handle.read() or "owner metadata unavailable"
+                try:
+                    handle.seek(0)
+                    owner = handle.read() or "owner metadata unavailable"
+                except OSError:
+                    owner = "owner metadata unavailable"
                 raise RuntimeError(
                     f"Experiment output directory is already locked: {owner}"
                 ) from None
@@ -1575,7 +1809,8 @@ class ResumableExperimentRunner:
             yield
         finally:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                if acquired:
+                    _unlock_file(handle)
             finally:
                 handle.close()
 
@@ -1603,7 +1838,14 @@ class ResumableExperimentRunner:
                 os.fsync(handle.fileno())
             if create_only and path.exists():
                 raise FileExistsError(path)
-            os.replace(tmp_path, path)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, path)
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
             self._fsync_directory(path.parent)
         finally:
             tmp_path.unlink(missing_ok=True)

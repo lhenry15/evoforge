@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import redirect_stdout
 from hashlib import sha256
 from importlib import metadata
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any, Literal
@@ -33,12 +35,25 @@ from evoforge.integrations.tau2 import (
     evaluate_tau2_transcript,
     load_tau2_tasks,
 )
+from evoforge.llm.azure_openai import AzureOpenAIAPI
 
 
-PROTOCOL_VERSION = "tau2-frontier-qwen35-v4"
-DEFAULT_MODEL = "qwen3.5:9b"
-DEFAULT_LITELLM_MODEL = "ollama/qwen3.5:9b"
-DEFAULT_BASE_URL = "http://127.0.0.1:11435"
+PROTOCOL_VERSION = "tau2-frontier-api-v1"
+DEFAULT_AZURE_DEPLOYMENT = os.getenv("DEPLOYMENT_NAME", "gpt-5.4-mini")
+DEFAULT_LITELLM_MODEL = f"azure/{DEFAULT_AZURE_DEPLOYMENT}"
+DEFAULT_BASE_URL = os.getenv(
+    "ENDPOINT_URL",
+    "https://tcsaoai-eus.openai.azure.com/",
+)
+DEFAULT_AZURE_API_VERSION = os.getenv(
+    "AZURE_OPENAI_API_VERSION",
+    "2025-01-01-preview",
+)
+DEFAULT_AZURE_CREDENTIAL_ENVIRONMENT_KEYS = [
+    "AZURE_CLIENT_ID",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_SECRET",
+]
 DEFAULT_PARTITION_SEED = "tau2-frontier-qwen35-v1"
 DEFAULT_TASKS_PER_PARTITION = 8
 DEFAULT_PILOT_ROLLOUTS = 3
@@ -64,11 +79,22 @@ class Tau2FrontierProtocol(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     protocol_version: str = PROTOCOL_VERSION
-    model: str
-    litellm_model: str
-    evaluation_litellm_model: str
-    model_digest: str
-    ollama_base_url: str
+    provider: str = "ollama"
+    agent_litellm_model: str | None = None
+    user_litellm_model: str | None = None
+    evaluation_litellm_model: str | None = None
+    api_base: str | None = None
+    model_identity: str | None = None
+    agent_llm_args: dict[str, Any] = Field(default_factory=dict)
+    user_llm_args: dict[str, Any] = Field(default_factory=dict)
+    evaluation_llm_args: dict[str, Any] = Field(default_factory=dict)
+    credential_environment_keys: list[str] = Field(default_factory=list)
+    azure_api_version: str | None = None
+    azure_authentication: Literal["entra_id"] | None = None
+    model: str | None = None
+    litellm_model: str | None = None
+    model_digest: str | None = None
+    ollama_base_url: str | None = None
     temperature: float = Field(ge=0.0, le=2.0)
     max_tokens: int = Field(ge=1)
     max_agent_turns: int = Field(ge=1)
@@ -86,8 +112,34 @@ class Tau2FrontierProtocol(BaseModel):
     scenarios: list[Tau2FrontierScenario]
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @property
+    def resolved_agent_model(self) -> str:
+        model = self.agent_litellm_model or self.litellm_model
+        if model is None:
+            raise ValueError("The protocol does not define an agent model.")
+        return model
+
+    @property
+    def resolved_user_model(self) -> str:
+        return self.user_litellm_model or self.resolved_agent_model
+
+    @property
+    def resolved_evaluation_model(self) -> str:
+        return self.evaluation_litellm_model or self.resolved_agent_model
+
+    @property
+    def resolved_api_base(self) -> str | None:
+        return self.api_base or self.ollama_base_url
+
+    @property
+    def resolved_model_identity(self) -> str:
+        identity = self.model_identity or self.model_digest
+        if identity is None:
+            raise ValueError("The protocol does not define a model identity.")
+        return identity
+
     def digest(self) -> str:
-        payload = self.model_dump(mode="json")
+        payload = self.model_dump(mode="json", exclude_unset=True)
         return sha256(
             json.dumps(
                 payload,
@@ -240,9 +292,18 @@ def _select_assignments(
 
 def build_protocol(
     *,
-    model: str,
-    litellm_model: str,
-    ollama_base_url: str,
+    provider: str,
+    agent_litellm_model: str,
+    user_litellm_model: str | None,
+    evaluation_litellm_model: str | None,
+    api_base: str | None,
+    model_identity: str | None,
+    agent_llm_args: dict[str, Any],
+    user_llm_args: dict[str, Any],
+    evaluation_llm_args: dict[str, Any],
+    credential_environment_keys: list[str],
+    azure_api_version: str | None,
+    azure_authentication: Literal["entra_id"] | None,
     temperature: float,
     max_tokens: int,
     max_agent_turns: int,
@@ -254,6 +315,28 @@ def build_protocol(
     unit_timeout_seconds: float,
     max_retries: int,
 ) -> Tau2FrontierProtocol:
+    if not provider.strip():
+        raise ValueError("provider must be non-empty")
+    if len(credential_environment_keys) != len(set(credential_environment_keys)):
+        raise ValueError("credential environment keys must be unique")
+    if provider == "ollama":
+        if api_base is None:
+            raise ValueError("Ollama protocols require api_base")
+        local_model = agent_litellm_model.removeprefix("ollama/")
+        resolved_identity = model_identity or ollama_model_digest(api_base, local_model)
+    else:
+        if model_identity is None:
+            raise ValueError("API protocols require an immutable model_identity")
+        local_model = agent_litellm_model
+        resolved_identity = model_identity
+    if provider == "azure_openai":
+        if api_base is None or not api_base.startswith("https://"):
+            raise ValueError("Azure OpenAI protocols require an HTTPS api_base")
+        if azure_api_version is None:
+            raise ValueError("Azure OpenAI protocols require azure_api_version")
+        if azure_authentication != "entra_id":
+            raise ValueError("Azure OpenAI protocols require Entra ID authentication")
+
     scenarios: list[Tau2FrontierScenario] = []
     corpus_digests: dict[str, str] = {}
     partition_counts: dict[str, dict[str, int]] = {}
@@ -292,11 +375,21 @@ def build_protocol(
                     )
                 )
     return Tau2FrontierProtocol(
-        model=model,
-        litellm_model=litellm_model,
-        evaluation_litellm_model=litellm_model,
-        model_digest=ollama_model_digest(ollama_base_url, model),
-        ollama_base_url=ollama_base_url,
+        provider=provider,
+        agent_litellm_model=agent_litellm_model,
+        user_litellm_model=user_litellm_model or agent_litellm_model,
+        evaluation_litellm_model=(
+            evaluation_litellm_model or agent_litellm_model
+        ),
+        api_base=api_base,
+        model_identity=resolved_identity,
+        agent_llm_args=agent_llm_args,
+        user_llm_args=user_llm_args,
+        evaluation_llm_args=evaluation_llm_args,
+        credential_environment_keys=credential_environment_keys,
+        azure_api_version=azure_api_version,
+        azure_authentication=azure_authentication,
+        model=local_model,
         temperature=temperature,
         max_tokens=max_tokens,
         max_agent_turns=max_agent_turns,
@@ -320,10 +413,15 @@ def build_protocol(
             "native_frontier_edge_reason": (
                 "tau2 task IDs do not define controlled mutation magnitudes"
             ),
-            "agent_and_user_share_model": True,
-            "thinking_disabled": True,
+            "provider": provider,
+            "agent_and_user_share_model": (
+                (user_litellm_model or agent_litellm_model)
+                == agent_litellm_model
+            ),
             "evaluation_schedule": "once_after_episode",
-            "natural_language_judge": litellm_model,
+            "natural_language_judge": (
+                evaluation_litellm_model or agent_litellm_model
+            ),
         },
     )
 
@@ -347,8 +445,7 @@ def build_experiment_manifest(
                     + scenario_index * 1_000
                     + rollout_index
                 )
-                units.append(
-                    ExperimentUnit(
+                unit = ExperimentUnit(
                         unit_id=(
                             f"baseline__{evidence_split}__"
                             f"{scenario.scenario_id}__seed-{rollout_seed}"
@@ -380,17 +477,27 @@ def build_experiment_manifest(
                             "policy": "baseline",
                         },
                     )
-                )
+                if protocol.credential_environment_keys:
+                    unit = unit.model_copy(
+                        update={
+                            "inherit_env_keys": [
+                                *unit.inherit_env_keys,
+                                *protocol.credential_environment_keys,
+                            ]
+                        }
+                    )
+                units.append(unit)
     return ExperimentManifest(
-        experiment_id=PROTOCOL_VERSION,
-        protocol_version=PROTOCOL_VERSION,
+        experiment_id=protocol.protocol_version,
+        protocol_version=protocol.protocol_version,
         units=units,
         metadata={
             "protocol_digest": protocol.digest(),
             "workload_source_sha256": protocol.workload_source_sha256,
             "tau2_source_sha256": protocol.tau2_source_sha256,
-            "model": protocol.model,
-            "model_digest": protocol.model_digest,
+            "provider": protocol.provider,
+            "agent_model": protocol.resolved_agent_model,
+            "model_identity": protocol.resolved_model_identity,
             "n_nodes": len(protocol.scenarios),
             "n_units": len(units),
             "pilot_rollouts_per_node": protocol.pilot_rollouts,
@@ -398,7 +505,7 @@ def build_experiment_manifest(
         },
         execution={
             "max_workers_recommended": 1,
-            "shared_local_model": True,
+            "shared_local_model": protocol.provider == "ollama",
         },
     )
 
@@ -435,11 +542,101 @@ def _verify_frozen_dependencies(protocol: Tau2FrontierProtocol) -> None:
         raise RuntimeError("EvoForge workload source changed after protocol freeze.")
     if tau2_source_digest() != protocol.tau2_source_sha256:
         raise RuntimeError("Installed tau2 source changed after protocol freeze.")
-    if (
-        ollama_model_digest(protocol.ollama_base_url, protocol.model)
-        != protocol.model_digest
-    ):
-        raise RuntimeError("Ollama model digest changed after protocol freeze.")
+    if protocol.provider == "ollama":
+        api_base = protocol.resolved_api_base
+        if api_base is None or protocol.model is None:
+            raise RuntimeError("Frozen Ollama protocol is missing model details.")
+        if ollama_model_digest(api_base, protocol.model) != protocol.resolved_model_identity:
+            raise RuntimeError("Ollama model digest changed after protocol freeze.")
+
+
+def _llm_args(
+    protocol: Tau2FrontierProtocol,
+    model: str,
+    role_args: Mapping[str, Any],
+    *,
+    temperature: float,
+    seed: int,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "temperature": temperature,
+        "num_retries": 0,
+        "max_tokens": protocol.max_tokens,
+        "seed": seed,
+    }
+    if protocol.resolved_api_base is not None:
+        args["api_base"] = protocol.resolved_api_base
+    if protocol.provider == "azure_openai":
+        if protocol.azure_api_version is None:
+            raise ValueError("Azure OpenAI protocols require azure_api_version")
+        if protocol.azure_authentication != "entra_id":
+            raise ValueError("Azure OpenAI protocols require Entra ID authentication")
+        azure_api = AzureOpenAIAPI(
+            endpoint=protocol.resolved_api_base or "",
+            deployment=model.removeprefix("azure/"),
+            api_version=protocol.azure_api_version,
+            model_identity=protocol.resolved_model_identity,
+            credential_environment_keys=(
+                protocol.credential_environment_keys
+            ),
+        )
+        args.update(azure_api.litellm_args())
+    args.update(role_args)
+    return args
+
+
+def _trajectory_api_usage(transcript: Any) -> dict[str, Any]:
+    calls: list[dict[str, Any]] = []
+    for turn in transcript.turns:
+        metadata = turn.metadata if isinstance(turn.metadata, Mapping) else {}
+        native = (
+            metadata.get("tau2_native_response")
+            or metadata.get("tau2_message")
+            or {}
+        )
+        if not isinstance(native, Mapping):
+            continue
+        raw_data = native.get("raw_data")
+        if not isinstance(raw_data, Mapping):
+            continue
+        usage = raw_data.get("usage")
+        if not isinstance(usage, Mapping):
+            continue
+        calls.append(
+            {
+                "role": "agent" if turn.is_agent else "user",
+                "request_id": raw_data.get("id"),
+                "model": raw_data.get("model"),
+                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                "completion_tokens": int(
+                    usage.get("completion_tokens", 0) or 0
+                ),
+                "total_tokens": int(usage.get("total_tokens", 0) or 0),
+                "cost": (
+                    float(native["cost"])
+                    if native.get("cost") is not None
+                    else None
+                ),
+            }
+        )
+    return {
+        "calls": calls,
+        "request_ids": [
+            str(call["request_id"])
+            for call in calls
+            if call["request_id"]
+        ],
+        "prompt_tokens": sum(call["prompt_tokens"] for call in calls),
+        "completion_tokens": sum(call["completion_tokens"] for call in calls),
+        "total_tokens": sum(call["total_tokens"] for call in calls),
+        "reported_cost": sum(
+            call["cost"] for call in calls if call["cost"] is not None
+        ),
+        "limitations": [
+            "tau2 evaluator usage is not exposed by the reward API",
+            "reported cost may be unavailable for agent calls",
+        ],
+    }
 
 
 def run_rollout(
@@ -467,32 +664,31 @@ def run_rollout(
         raise ValueError(
             f"Frozen task {scenario.domain}/{scenario.task_id} is unavailable."
         )
-    shared_args = {
-        "api_base": protocol.ollama_base_url,
-        "temperature": protocol.temperature,
-        "num_retries": 0,
-        "think": False,
-        "max_tokens": protocol.max_tokens,
-    }
     components = build_tau2_episode(
         task,
         domain=scenario.domain,
-        user_llm=protocol.litellm_model,
-        user_llm_args={
-            **shared_args,
-            "seed": rollout_seed + 500_000,
-        },
+        user_llm=protocol.resolved_user_model,
+        user_llm_args=_llm_args(
+            protocol,
+            protocol.resolved_user_model,
+            protocol.user_llm_args,
+            temperature=protocol.temperature,
+            seed=rollout_seed + 500_000,
+        ),
         max_agent_turns=protocol.max_agent_turns,
     )
     agent = build_tau2_agent(
         components,
         task,
-        agent_llm=protocol.litellm_model,
-        agent_llm_args={
-            **shared_args,
-            "seed": rollout_seed,
-        },
-        agent_name="tau2_qwen35_baseline",
+        agent_llm=protocol.resolved_agent_model,
+        agent_llm_args=_llm_args(
+            protocol,
+            protocol.resolved_agent_model,
+            protocol.agent_llm_args,
+            temperature=protocol.temperature,
+            seed=rollout_seed,
+        ),
+        agent_name="tau2_api_baseline",
     )
     result = InteractiveEpisodeRunner().run(
         agent=agent,
@@ -510,16 +706,17 @@ def run_rollout(
         task,
         domain=scenario.domain,
         transcript=result.transcript,
-        evaluation_llm=protocol.evaluation_litellm_model,
-        evaluation_llm_args={
-            "api_base": protocol.ollama_base_url,
-            "temperature": 0.0,
-            "num_retries": 0,
-            "think": False,
-            "max_tokens": protocol.max_tokens,
-            "seed": rollout_seed + 900_000,
-            "response_format": {"type": "json_object"},
-        },
+        evaluation_llm=protocol.resolved_evaluation_model,
+        evaluation_llm_args=_llm_args(
+            protocol,
+            protocol.resolved_evaluation_model,
+            {
+                "response_format": {"type": "json_object"},
+                **protocol.evaluation_llm_args,
+            },
+            temperature=0.0,
+            seed=rollout_seed + 900_000,
+        ),
     )
     bounded_reward = min(1.0, max(0.0, float(reward)))
     passed = bounded_reward >= 1.0
@@ -539,6 +736,7 @@ def run_rollout(
         for turn in result.transcript.turns
         if turn.is_agent
     )
+    api_usage = _trajectory_api_usage(result.transcript)
     if passed:
         failure_mode = None
         semantic_outcome = "passed"
@@ -557,8 +755,9 @@ def run_rollout(
     return {
         "protocol_version": protocol.protocol_version,
         "protocol_digest": protocol.digest(),
-        "model": protocol.model,
-        "model_digest": protocol.model_digest,
+        "provider": protocol.provider,
+        "agent_model": protocol.resolved_agent_model,
+        "model_identity": protocol.resolved_model_identity,
         "temperature": protocol.temperature,
         "scenario_id": scenario.scenario_id,
         "domain": scenario.domain,
@@ -577,6 +776,7 @@ def run_rollout(
         "agent_turns": result.agent_turns,
         "tool_calls": result.tool_calls,
         "recovered_text_tool_calls": recovered_text_tool_calls,
+        "api_usage": api_usage,
         "outcome": {
             "score": bounded_reward,
             "passed": passed,
@@ -944,9 +1144,25 @@ def analyze_results(output_dir: Path) -> dict[str, Any]:
 
 def _add_protocol_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--litellm-model", default=DEFAULT_LITELLM_MODEL)
-    parser.add_argument("--ollama-base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--provider", default="azure_openai")
+    parser.add_argument("--agent-litellm-model", default=DEFAULT_LITELLM_MODEL)
+    parser.add_argument("--user-litellm-model")
+    parser.add_argument("--evaluation-litellm-model")
+    parser.add_argument("--api-base", default=DEFAULT_BASE_URL)
+    parser.add_argument("--model-identity")
+    parser.add_argument(
+        "--azure-api-version",
+        default=DEFAULT_AZURE_API_VERSION,
+    )
+    parser.add_argument("--agent-llm-args", type=json.loads, default={})
+    parser.add_argument("--user-llm-args", type=json.loads, default={})
+    parser.add_argument("--evaluation-llm-args", type=json.loads, default={})
+    parser.add_argument(
+        "--credential-env-key",
+        action="append",
+        dest="credential_environment_keys",
+        default=DEFAULT_AZURE_CREDENTIAL_ENVIRONMENT_KEYS,
+    )
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--max-agent-turns", type=int, default=15)
@@ -976,9 +1192,24 @@ def _protocol_and_manifest(
 ) -> tuple[Tau2FrontierProtocol, ExperimentManifest, Path]:
     output_dir = args.output_dir.expanduser().resolve()
     protocol = build_protocol(
-        model=args.model,
-        litellm_model=args.litellm_model,
-        ollama_base_url=args.ollama_base_url,
+        provider=args.provider,
+        agent_litellm_model=args.agent_litellm_model,
+        user_litellm_model=args.user_litellm_model,
+        evaluation_litellm_model=args.evaluation_litellm_model,
+        api_base=args.api_base,
+        model_identity=args.model_identity,
+        agent_llm_args=args.agent_llm_args,
+        user_llm_args=args.user_llm_args,
+        evaluation_llm_args=args.evaluation_llm_args,
+        credential_environment_keys=args.credential_environment_keys,
+        azure_api_version=(
+            args.azure_api_version
+            if args.provider == "azure_openai"
+            else None
+        ),
+        azure_authentication=(
+            "entra_id" if args.provider == "azure_openai" else None
+        ),
         temperature=args.temperature,
         max_tokens=args.max_tokens,
         max_agent_turns=args.max_agent_turns,
@@ -1033,12 +1264,13 @@ def main() -> int:
         )
         if scenario is None:
             raise ValueError(f"Unknown scenario ID: {args.scenario_id}")
-        result = run_rollout(
-            protocol,
-            scenario,
-            evidence_split=args.evidence_split,
-            rollout_seed=args.rollout_seed,
-        )
+        with redirect_stdout(sys.stderr):
+            result = run_rollout(
+                protocol,
+                scenario,
+                evidence_split=args.evidence_split,
+                rollout_seed=args.rollout_seed,
+            )
         print(json.dumps(result, sort_keys=True))
         return 0
     if args.command == "analyze":

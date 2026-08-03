@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from evoforge.benchmark import _attempt_wrapper
 from evoforge.benchmark.execution import (
     ExperimentAttemptStatus,
     ExperimentManifest,
@@ -55,6 +56,55 @@ def _result(output_dir: Path, unit_id: str) -> dict:
     return next(line for line in lines if line["unit_id"] == unit_id)
 
 
+def test_attempt_wrapper_uses_pid_without_getpgrp(monkeypatch) -> None:
+    monkeypatch.delattr(_attempt_wrapper.os, "getpgrp", raising=False)
+    monkeypatch.setattr(_attempt_wrapper.os, "getpid", lambda: 1234)
+
+    assert _attempt_wrapper._process_group_id() == 1234
+
+
+def test_attempt_wrapper_checks_parent_liveness_on_windows(monkeypatch) -> None:
+    monkeypatch.setattr(_attempt_wrapper.os, "name", "nt")
+    monkeypatch.setattr(_attempt_wrapper.os, "getppid", lambda: 9999)
+
+    assert _attempt_wrapper._parent_is_alive(os.getpid()) is True
+
+
+def test_attempt_wrapper_retries_transient_windows_journal_lock(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    journal_path = tmp_path / "attempt.json"
+    journal_path.write_text(
+        json.dumps(
+            {
+                "state": "starting",
+                "pid": None,
+                "process_group_id": None,
+                "integrity_digest": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    real_replace = os.replace
+    attempts = 0
+
+    def flaky_replace(source: str | Path, destination: str | Path) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("transient scanner lock")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(_attempt_wrapper.os, "name", "nt")
+    monkeypatch.setattr(_attempt_wrapper.os, "replace", flaky_replace)
+
+    _attempt_wrapper._write_running_journal(journal_path)
+
+    assert attempts == 2
+    assert json.loads(journal_path.read_text())["state"] == "running"
+
+
 def test_runner_reuses_successful_units_without_reexecution(
     tmp_path: Path,
 ) -> None:
@@ -78,6 +128,19 @@ def test_runner_reuses_successful_units_without_reexecution(
     assert _result(tmp_path / "run", "case-a")["payload"] == {
         "execution": 1
     }
+
+
+def test_sanitized_environment_supports_network_runtime(tmp_path: Path) -> None:
+    manifest = _manifest(
+        _python_unit(
+            "network-runtime",
+            "import asyncio, json, socket; print(json.dumps({'ok': True}))",
+        )
+    )
+
+    summary = ResumableExperimentRunner(tmp_path / "run").run(manifest)
+
+    assert summary.n_succeeded == 1
 
 
 def test_unrelated_environment_changes_do_not_break_resume(
@@ -233,18 +296,15 @@ def test_detached_descendant_pipe_cannot_hang_runner(tmp_path: Path) -> None:
     elapsed = time.monotonic() - started
     result = _result(tmp_path / "run", "detached-child")
 
-    try:
-        assert elapsed < 1.0
-        assert summary.n_failed == 1
-        assert result["attempts"] == 1
-        assert result["attempt_history"][0]["containment_breach"] is True
-        assert "retained an output pipe" in result["parse_error"]
-    finally:
-        if child_pid_path.exists():
-            try:
-                os.kill(int(child_pid_path.read_text()), 15)
-            except ProcessLookupError:
-                pass
+    assert elapsed < 1.0
+    assert summary.n_succeeded == 1
+    assert result["attempts"] == 1
+    assert result["attempt_history"][0]["containment_breach"] is False
+    assert result["payload"] == {"done": True}
+    if child_pid_path.exists():
+        assert not ResumableExperimentRunner._process_group_exists(
+            int(child_pid_path.read_text())
+        )
 
 
 def test_runner_rejects_manifest_changes_on_resume(tmp_path: Path) -> None:
@@ -376,6 +436,32 @@ def test_runner_rejects_concurrent_execution(tmp_path: Path) -> None:
     assert not thread.is_alive()
     assert errors == []
     assert (output_dir / ".run.lock").exists()
+
+
+def test_atomic_write_retries_transient_windows_replace(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    runner = ResumableExperimentRunner(tmp_path / "run")
+    runner._prepare_directories()
+    target = runner.output_dir / "result.json"
+    real_replace = os.replace
+    attempts = 0
+
+    def flaky_replace(source: str | Path, destination: str | Path) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("transient scanner lock")
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evoforge.benchmark.execution.os.name", "nt")
+    monkeypatch.setattr("evoforge.benchmark.execution.os.replace", flaky_replace)
+
+    runner._atomic_write_json(target, {"ok": True})
+
+    assert attempts == 2
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
 
 
 def test_runner_recovers_stale_same_host_lock(tmp_path: Path) -> None:
