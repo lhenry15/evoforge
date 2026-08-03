@@ -48,6 +48,10 @@ lora = [
 openai = [
     "openai>=1.30",
 ]
+azure-openai = [
+    "azure-identity>=1.17",
+    "openai>=1.30",
+]
 together = [
     "together>=1.2",
 ]
@@ -58,10 +62,11 @@ docker = [
     "docker>=7.0",               # Docker sandbox connector (V0.2)
 ]
 tau2 = [
+    "litellm>=1.82.6",
     "tau2 @ git+https://github.com/sierra-research/tau2-bench.git@cf71a8070269883e38a365ffa85f78f46844c1f4 ; python_version >= '3.12'",
 ]
 all = [
-    "evoforge[lora,openai,together,slack,docker,tau2]",
+    "evoforge[lora,openai,azure-openai,together,slack,docker,tau2]",
 ]
 dev = [
     "pytest>=8.0",
